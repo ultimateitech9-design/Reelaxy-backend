@@ -1,4 +1,5 @@
 import { ReferralsModule } from '../referrals/referrals.module';
+import { DirectCallsModule } from '../direct-calls/direct-calls.module';
 import { Module } from '@nestjs/common';
 import { PayoutsModule } from '../payouts/payouts.module';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -16,7 +17,7 @@ import { UserEmailChallenge } from './user-email-challenge.entity';
 import { EmailManagementService } from './email-management.service';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([User, MatchRelation, ProfileView, CoinTransaction, UserEmail, UserEmailChallenge]), PayoutsModule, ReferralsModule],
+  imports: [TypeOrmModule.forFeature([User, MatchRelation, ProfileView, CoinTransaction, UserEmail, UserEmailChallenge]), PayoutsModule, ReferralsModule, DirectCallsModule],
   controllers: [UsersController, WalletPaymentsController],
   providers: [UsersService, WalletPaymentsService, EmailManagementService, RolesGuard],
   exports: [UsersService],

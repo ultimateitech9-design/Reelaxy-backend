@@ -49,7 +49,7 @@ export class DirectCallsController {
 
   @Patch('admin/settings')
   @UseGuards(RolesGuard)
-  @Roles('admin', 'super_admin')
+  @Roles('super_admin')
   updateAdminSettings(@Body() body: Partial<DirectCallSettings>) {
     return this.directCalls.updateSettings(body);
   }

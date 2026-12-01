@@ -2,7 +2,7 @@ import { applyBlock, BlockScope, callsBlocked } from '../matches/block-scope';
 import { findGift } from '../common/gift-catalog';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, IsNull, MoreThanOrEqual, Not, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, IsNull, MoreThanOrEqual, Not, Repository } from 'typeorm';
 import { User } from '../users/user.entity';
 import { Coordinator } from '../coordinators/coordinator.entity';
 import { CoinTransaction } from '../users/coin-transaction.entity';
@@ -23,6 +23,7 @@ export type DirectCallSettings = {
   /** Share of every charged minute for the receiver; the receiver's coordinator gets coordinatorPercent. */
   receiverPercent: number;
   coordinatorPercent: number;
+  receiverWithoutCoordinatorPercent: number;
   /** Direct calls one caller may start to the same person per day (spam guard). */
   maxCallsPerReceiverPerDay: number;
   /** Coin packs offered in the upgrade popup (1 coin = ₹1). */
@@ -30,6 +31,10 @@ export type DirectCallSettings = {
   /** Gifts that can be sent during a call (coins) and the receiver's share of them. */
   giftAmounts: number[];
   giftReceiverPercent: number;
+  giftCoordinatorPercent: number;
+  giftReceiverWithoutCoordinatorPercent: number;
+  /** Compatibility until a super admin first saves the unified gift rules. */
+  giftSharingConfigured?: boolean;
 };
 
 export const DEFAULT_DIRECT_CALL_SETTINGS: DirectCallSettings = {
@@ -41,10 +46,13 @@ export const DEFAULT_DIRECT_CALL_SETTINGS: DirectCallSettings = {
   freeAudioSeconds: 20,
   receiverPercent: 50,
   coordinatorPercent: 10,
+  receiverWithoutCoordinatorPercent: 60,
   maxCallsPerReceiverPerDay: 5,
   packs: [299, 499, 999],
   giftAmounts: [100, 250, 500, 1000],
   giftReceiverPercent: 70,
+  giftCoordinatorPercent: 0,
+  giftReceiverWithoutCoordinatorPercent: 70,
 };
 
 const SETTINGS_KEY = 'direct_calls';
@@ -139,8 +147,11 @@ export class DirectCallsService {
     const row = await this.settingRepo.findOne({ where: { key: SETTINGS_KEY } });
     // Read the old persisted key while exposing only coordinator terminology.
     const { agentPercent, ...stored } = (row?.value || {}) as Partial<DirectCallSettings> & { agentPercent?: number };
-    return { ...DEFAULT_DIRECT_CALL_SETTINGS, ...stored,
-      coordinatorPercent: stored.coordinatorPercent ?? agentPercent ?? DEFAULT_DIRECT_CALL_SETTINGS.coordinatorPercent };
+    const coordinatorPercent = stored.coordinatorPercent ?? agentPercent ?? DEFAULT_DIRECT_CALL_SETTINGS.coordinatorPercent;
+    return { ...DEFAULT_DIRECT_CALL_SETTINGS, ...stored, coordinatorPercent,
+      giftSharingConfigured: stored.giftReceiverWithoutCoordinatorPercent !== undefined,
+      receiverWithoutCoordinatorPercent: stored.receiverWithoutCoordinatorPercent ?? ((stored.receiverPercent ?? DEFAULT_DIRECT_CALL_SETTINGS.receiverPercent) + coordinatorPercent),
+      giftReceiverWithoutCoordinatorPercent: stored.giftReceiverWithoutCoordinatorPercent ?? stored.giftReceiverPercent ?? DEFAULT_DIRECT_CALL_SETTINGS.giftReceiverPercent };
   }
 
   async updateSettings(input: Partial<DirectCallSettings>): Promise<DirectCallSettings> {
@@ -154,6 +165,7 @@ export class DirectCallsService {
       freeAudioSeconds: wholeNumber(input.freeAudioSeconds ?? current.freeAudioSeconds, 5, 3600, 'Free audio seconds'),
       receiverPercent: wholeNumber(input.receiverPercent ?? current.receiverPercent, 0, 100, 'Receiver share'),
       coordinatorPercent: wholeNumber(input.coordinatorPercent ?? current.coordinatorPercent, 0, 100, 'Coordinator share'),
+      receiverWithoutCoordinatorPercent: wholeNumber(input.receiverWithoutCoordinatorPercent ?? current.receiverWithoutCoordinatorPercent, 0, 100, 'Call receiver share without agent'),
       maxCallsPerReceiverPerDay: wholeNumber(input.maxCallsPerReceiverPerDay ?? current.maxCallsPerReceiverPerDay, 1, 1000, 'Calls per person per day'),
       packs: Array.isArray(input.packs)
         ? input.packs.map((coins) => wholeNumber(coins, 10, 100000, 'Pack coins'))
@@ -162,10 +174,15 @@ export class DirectCallsService {
         ? input.giftAmounts.map((coins) => wholeNumber(coins, 1, 100000, 'Gift amount'))
         : current.giftAmounts,
       giftReceiverPercent: wholeNumber(input.giftReceiverPercent ?? current.giftReceiverPercent, 0, 100, 'Gift receiver share'),
+      giftCoordinatorPercent: wholeNumber(input.giftCoordinatorPercent ?? current.giftCoordinatorPercent, 0, 100, 'Gift agent share'),
+      giftReceiverWithoutCoordinatorPercent: wholeNumber(input.giftReceiverWithoutCoordinatorPercent ?? current.giftReceiverWithoutCoordinatorPercent, 0, 100, 'Gift receiver share without agent'),
     };
     if (!next.giftAmounts.length || next.giftAmounts.length > 6) throw new BadRequestException('Offer between 1 and 6 gift amounts.');
     if (next.receiverPercent + next.coordinatorPercent > 100) {
       throw new BadRequestException('Receiver and coordinator shares cannot exceed 100%.');
+    }
+    if (next.giftReceiverPercent + next.giftCoordinatorPercent > 100) {
+      throw new BadRequestException('Gift receiver and agent shares cannot exceed 100%.');
     }
     if (!next.packs.length || next.packs.length > 6) throw new BadRequestException('Offer between 1 and 6 coin packs.');
     await this.settingRepo.save(this.settingRepo.create({ key: SETTINGS_KEY, value: next }));
@@ -174,6 +191,25 @@ export class DirectCallsService {
 
   rateFor(settings: DirectCallSettings, callType: VideoCallType) {
     return callType === 'video' ? settings.videoRatePerMinute : settings.audioRatePerMinute;
+  }
+
+  /** Called within the payment transaction; credits the receiver's active agent. */
+  async revenueShare(manager: EntityManager, receiver: User, gross: number, kind: 'call' | 'gift' | 'chatGift', settings: DirectCallSettings) {
+    const coordinator = receiver.createdByCoordinatorId
+      ? await manager.getRepository(Coordinator).findOne({ where: { id: receiver.createdByCoordinatorId, status: 'active' }, lock: { mode: 'pessimistic_write' } })
+      : null;
+    const legacyChatGift = kind === 'chatGift' && !settings.giftSharingConfigured;
+    const userPercent = legacyChatGift ? 80 : kind === 'call'
+      ? (coordinator ? settings.receiverPercent : settings.receiverWithoutCoordinatorPercent)
+      : (coordinator ? settings.giftReceiverPercent : settings.giftReceiverWithoutCoordinatorPercent);
+    const agentPercent = kind === 'call' ? settings.coordinatorPercent : settings.giftCoordinatorPercent;
+    const userCoins = Math.floor(gross * userPercent / 100);
+    const coordinatorCoins = coordinator && !legacyChatGift ? Math.floor(gross * agentPercent / 100) : 0;
+    if (coordinator && coordinatorCoins) {
+      coordinator.earnedCoinBalance += coordinatorCoins;
+      await manager.getRepository(Coordinator).save(coordinator);
+    }
+    return { userCoins, coordinatorId: coordinator?.id ?? null, coordinatorCoins, platformCoins: gross - userCoins - coordinatorCoins };
   }
 
   freeSecondsFor(settings: DirectCallSettings, callType: VideoCallType) {
@@ -298,13 +334,8 @@ export class DirectCallsService {
       const balance = caller.coinBalance + caller.earnedCoinBalance;
       if (balance < rate) return { charged: false, balance };
 
-      const coordinator = receiver.createdByCoordinatorId
-        ? await manager.getRepository(Coordinator).findOne({ where: { id: receiver.createdByCoordinatorId, status: 'active' }, lock: { mode: 'pessimistic_write' } })
-        : null;
-      // Without an coordinator, the coordinator's share goes to the receiver.
-      const receiverCoins = Math.floor((rate * (settings.receiverPercent + (coordinator ? 0 : settings.coordinatorPercent))) / 100);
-      const coordinatorCoins = coordinator ? Math.floor((rate * settings.coordinatorPercent) / 100) : 0;
-      const platformCoins = rate - receiverCoins - coordinatorCoins;
+      const share = await this.revenueShare(manager, receiver, rate, 'call', settings);
+      const receiverCoins = share.userCoins;
 
       // Spend purchased coins first, then earned coins.
       const fromPurchased = Math.min(caller.coinBalance, rate);
@@ -312,10 +343,6 @@ export class DirectCallsService {
       caller.earnedCoinBalance -= rate - fromPurchased;
       receiver.earnedCoinBalance += receiverCoins;
       await manager.getRepository(User).save([caller, receiver]);
-      if (coordinator) {
-        coordinator.earnedCoinBalance += coordinatorCoins;
-        await manager.getRepository(Coordinator).save(coordinator);
-      }
 
       call.billedMinutes += 1;
       call.coinsCharged += rate;
@@ -326,12 +353,9 @@ export class DirectCallsService {
         userId: caller.id,
         senderId: caller.id,
         receiverId: receiver.id,
-        coordinatorId: coordinator?.id ?? null,
         callId: call.id,
         grossCoins: rate,
-        userCoins: receiverCoins,
-        coordinatorCoins,
-        platformCoins,
+        ...share,
         label: `${call.callType === 'video' ? 'Video' : 'Audio'} call minute ${call.billedMinutes}`,
         payoutAccount: null,
       }));
@@ -367,8 +391,7 @@ export class DirectCallsService {
 
   /**
    * A gift sent during a call (match or direct). The receiver gets
-   * giftReceiverPercent of it as withdrawable earnings; the rest is the
-   * platform's. Returns what the socket layer needs to notify the receiver.
+   * the configured gift share as earnings; agent and platform shares are recorded.
    */
   async sendCallGift(senderId: string, callId: string, amount: number, giftLabel?: string) {
     const settings = await this.settings();
@@ -390,7 +413,8 @@ export class DirectCallsService {
       if (!sender || !receiver) throw new NotFoundException('User not found.');
       if (sender.coinBalance + sender.earnedCoinBalance < coins) throw new ForbiddenException(UPGRADE_REQUIRED);
 
-      const receiverCoins = Math.floor((coins * settings.giftReceiverPercent) / 100);
+      const share = await this.revenueShare(manager, receiver, coins, 'gift', settings);
+      const receiverCoins = share.userCoins;
       const fromPurchased = Math.min(sender.coinBalance, coins);
       sender.coinBalance -= fromPurchased;
       sender.earnedCoinBalance -= coins - fromPurchased;
@@ -404,8 +428,7 @@ export class DirectCallsService {
         receiverId,
         callId: call.id,
         grossCoins: coins,
-        userCoins: receiverCoins,
-        platformCoins: coins - receiverCoins,
+        ...share,
         label: gift ? `Call gift: ${gift.label}` : `Call gift ${coins}`,
         payoutAccount: null,
       }));

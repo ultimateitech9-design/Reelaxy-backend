@@ -1,7 +1,7 @@
 import { Column, CreateDateColumn, Entity, PrimaryGeneratedColumn } from 'typeorm';
 
 export type CoinTransactionType = 'recharge' | 'gift' | 'theme' | 'withdrawal' | 'admin_credit' | 'call' | 'referral';
-export type CoinTransactionStatus = 'completed' | 'pending' | 'rejected';
+export type CoinTransactionStatus = 'completed' | 'pending' | 'rejected' | 'cancelled';
 
 @Entity('coin_transactions')
 export class CoinTransaction {
@@ -11,7 +11,7 @@ export class CoinTransaction {
   @Column({ type: 'char', length: 36, nullable: true }) userId: string | null;
   @Column({ type: 'char', length: 36, nullable: true }) senderId: string | null;
   @Column({ type: 'char', length: 36, nullable: true }) receiverId: string | null;
-  /** Coordinator who created the receiver's account and earned a share (direct calls). */
+  /** Receiver's agent for the recorded call or gift revenue split. */
   @Column({ name: 'agentId', type: 'char', length: 36, nullable: true }) coordinatorId: string | null;
   @Column({ type: 'char', length: 36, nullable: true }) callId: string | null;
   @Column({ type: 'int', unsigned: true }) grossCoins: number;

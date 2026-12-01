@@ -21,6 +21,7 @@ export class CoordinatorsController {
   @Patch('payout-accounts/:id') @UseGuards(CoordinatorGuard) updatePayoutAccount(@Req() req: any, @Param('id', ParseUUIDPipe) id: string, @Body() body: PayoutInput) { return this.payouts.updateAccount('coordinator', req.coordinator.id, id, body); }
   @Delete('payout-accounts/:id') @UseGuards(CoordinatorGuard) deletePayoutAccount(@Req() req: any, @Param('id', ParseUUIDPipe) id: string) { return this.payouts.deleteAccount('coordinator', req.coordinator.id, id); }
   @Get('withdrawals') @UseGuards(CoordinatorGuard) withdrawals(@Req() req: any) { return this.payouts.withdrawals('coordinator', req.coordinator.id); }
+  @Post('withdrawals/:id/cancel') @UseGuards(CoordinatorGuard) cancelWithdrawal(@Req() req: any, @Param('id', ParseUUIDPipe) id: string) { return this.payouts.cancelWithdrawal('coordinator', req.coordinator.id, id); }
   @Post('withdrawals') @UseGuards(CoordinatorGuard) withdraw(@Req() req: any, @Body() body: WithdrawalRequest) { this.service.throttle(`withdraw:${req.coordinator.id}`, 10); return this.payouts.requestWithdrawal('coordinator', req.coordinator.id, body); }
   @Get('users') @UseGuards(CoordinatorGuard) users(@Req() req: any, @Query() query: CoordinatorUsersQueryDto) { return this.service.listUsers(req.coordinator.id, query); }
   @Get('users/export') @UseGuards(CoordinatorGuard) exportUsers(@Req() req: any, @Query('cursor') cursor?: string) { return this.service.exportUsers(req.coordinator.id, cursor); }

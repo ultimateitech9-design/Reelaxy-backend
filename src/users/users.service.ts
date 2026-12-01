@@ -1,4 +1,5 @@
 import { ReferralsService } from '../referrals/referrals.service';
+import { DirectCallsService } from '../direct-calls/direct-calls.service';
 import { normalizeLanguages } from '../common/spoken-languages';
 import { findGift } from '../common/gift-catalog';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
@@ -39,6 +40,7 @@ export class UsersService {
     private readonly dataSource: DataSource,
     private readonly payouts: PayoutsService,
     private readonly referrals: ReferralsService,
+    private readonly directCalls: DirectCallsService,
   ) {}
 
   serializeUser(user: User): any {
@@ -450,6 +452,7 @@ export class UsersService {
     const coins = catalogGift ? catalogGift.price : Number(amount);
     if (!receiverId || receiverId === userId) throw new BadRequestException('Choose another user to receive this gift.');
     if (!Number.isInteger(coins) || coins < 1) throw new BadRequestException('Invalid gift amount.');
+    const settings = await this.directCalls.settings();
     return this.dataSource.transaction(async (manager) => {
       const users = await manager.getRepository(User).find({
         where: { id: In([userId, receiverId]) },
@@ -459,17 +462,17 @@ export class UsersService {
       const receiver = users.find((user) => user.id === receiverId);
       if (!sender || !receiver) throw new NotFoundException('Gift sender or receiver was not found.');
       if (sender.coinBalance + sender.earnedCoinBalance < coins) throw new BadRequestException('Not enough coins. Please recharge your wallet.');
-      const receiverCoins = Math.floor(coins * 0.8);
-      const platformCoins = coins - receiverCoins;
+      const share = await this.directCalls.revenueShare(manager, receiver, coins, 'chatGift', settings);
+      const receiverCoins = share.userCoins;
       this.deductRechargeFirst(sender, coins);
       receiver.earnedCoinBalance += receiverCoins;
       await manager.getRepository(User).save([sender, receiver]);
       await manager.getRepository(CoinTransaction).save(manager.getRepository(CoinTransaction).create({
         type: 'gift', status: 'completed', userId, senderId: userId, receiverId,
-        grossCoins: coins, userCoins: receiverCoins, platformCoins,
+        grossCoins: coins, ...share,
         label: String(label || 'Gift').slice(0, 120), payoutAccount: null,
       }));
-      return { coinBalance: sender.coinBalance, earnedCoinBalance: sender.earnedCoinBalance, receiverCoins, platformCoins };
+      return { coinBalance: sender.coinBalance, earnedCoinBalance: sender.earnedCoinBalance, receiverCoins, platformCoins: share.platformCoins };
     });
   }
 

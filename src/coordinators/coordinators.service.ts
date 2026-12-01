@@ -2,7 +2,7 @@ import { normalizeLanguages } from '../common/spoken-languages';
 import { BadRequestException, ConflictException, HttpException, Injectable, NotFoundException, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { JwtService } from '@nestjs/jwt';
-import { DataSource, EntityManager, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import { createHmac, randomInt, timingSafeEqual } from 'crypto';
 import * as bcrypt from 'bcryptjs';
 import * as nodemailer from 'nodemailer';
@@ -36,14 +36,14 @@ export class CoordinatorsService {
     this.limits.set(key, value);
   }
   /**
-   * Coins this coordinator earned from direct calls to the users it created:
+   * Coins this coordinator earned from paid calls and gifts to its users:
    * wallet balance, this month / all-time totals, per-user totals and the
    * latest entries.
    */
   async earnings(coordinatorId: string) {
     const coordinator = await this.coordinators.findOne({ where: { id: coordinatorId } });
     if (!coordinator) throw new NotFoundException('Coordinator not found.');
-    const tx = () => this.db.getRepository(CoinTransaction).createQueryBuilder('tx').where("tx.type = 'call' AND tx.coordinatorId = :coordinatorId", { coordinatorId });
+    const tx = () => this.db.getRepository(CoinTransaction).createQueryBuilder('tx').where("tx.type IN ('call', 'gift') AND tx.coordinatorId = :coordinatorId", { coordinatorId });
     const monthStart = monthStartIndia();
     const currentMonthParts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit' }).formatToParts(new Date());
     const currentYear = Number(currentMonthParts.find((part) => part.type === 'year')?.value);
@@ -51,10 +51,10 @@ export class CoordinatorsService {
     const sixMonthsAgo = new Date(Date.UTC(currentYear, currentMonth - 6, 1) - 330 * 60_000);
     const [month, allTime, byUser, recent, monthly] = await Promise.all([
       tx().andWhere('tx.createdAt >= :monthStart', { monthStart }).select('COALESCE(SUM(tx.coordinatorCoins), 0)', 'coins').getRawOne(),
-      tx().select('COALESCE(SUM(tx.coordinatorCoins), 0)', 'coins').addSelect('COUNT(*)', 'minutes').getRawOne(),
+      tx().select('COALESCE(SUM(tx.coordinatorCoins), 0)', 'coins').addSelect("COALESCE(SUM(CASE WHEN tx.type = 'call' THEN 1 ELSE 0 END), 0)", 'minutes').getRawOne(),
       tx().leftJoin(User, 'user', 'user.id = tx.receiverId')
         .select('tx.receiverId', 'userId').addSelect('user.name', 'name')
-        .addSelect('SUM(tx.coordinatorCoins)', 'coins').addSelect('COUNT(*)', 'minutes')
+        .addSelect('SUM(tx.coordinatorCoins)', 'coins').addSelect("COALESCE(SUM(CASE WHEN tx.type = 'call' THEN 1 ELSE 0 END), 0)", 'minutes')
         .groupBy('tx.receiverId').addGroupBy('user.name')
         .orderBy('coins', 'DESC').limit(20).getRawMany(),
       tx().leftJoin(User, 'user', 'user.id = tx.receiverId')
@@ -111,21 +111,21 @@ export class CoordinatorsService {
     if (end.getTime() - start.getTime() > 400 * 86_400_000) throw new BadRequestException('Choose a range of up to about 13 months.');
 
     const tx = () => this.db.getRepository(CoinTransaction).createQueryBuilder('tx')
-      .where("tx.type = 'call' AND tx.coordinatorId = :coordinatorId", { coordinatorId })
+      .where("tx.type IN ('call', 'gift') AND tx.coordinatorId = :coordinatorId", { coordinatorId })
       .andWhere('tx.createdAt >= :start AND tx.createdAt < :end', { start, end });
     const [totals, leaderboard, daily, allTime] = await Promise.all([
       tx().select('COALESCE(SUM(tx.coordinatorCoins), 0)', 'coins').addSelect('COALESCE(SUM(tx.grossCoins), 0)', 'gross')
-        .addSelect('COUNT(*)', 'minutes').addSelect('COUNT(DISTINCT tx.receiverId)', 'users').getRawOne(),
+        .addSelect("COALESCE(SUM(CASE WHEN tx.type = 'call' THEN 1 ELSE 0 END), 0)", 'minutes').addSelect('COUNT(DISTINCT tx.receiverId)', 'users').getRawOne(),
       tx().leftJoin(User, 'user', 'user.id = tx.receiverId')
         .select('tx.receiverId', 'userId').addSelect('user.name', 'name').addSelect('user.createdByCoordinatorId', 'linkedTo')
-        .addSelect('SUM(tx.coordinatorCoins)', 'coins').addSelect('SUM(tx.grossCoins)', 'gross').addSelect('COUNT(*)', 'minutes')
+        .addSelect('SUM(tx.coordinatorCoins)', 'coins').addSelect('SUM(tx.grossCoins)', 'gross').addSelect("COALESCE(SUM(CASE WHEN tx.type = 'call' THEN 1 ELSE 0 END), 0)", 'minutes')
         .addSelect('MAX(tx.createdAt)', 'lastEarnedAt')
         .groupBy('tx.receiverId').addGroupBy('user.name').addGroupBy('user.createdByCoordinatorId')
         .orderBy('coins', 'DESC').addOrderBy('minutes', 'DESC').limit(200).getRawMany(),
       tx().select("DATE_FORMAT(CONVERT_TZ(tx.createdAt, '+00:00', '+05:30'), '%Y-%m-%d')", 'day')
         .addSelect('COALESCE(SUM(tx.coordinatorCoins), 0)', 'coins').groupBy('day').orderBy('day', 'ASC').getRawMany(),
       this.db.getRepository(CoinTransaction).createQueryBuilder('tx')
-        .where("tx.type = 'call' AND tx.coordinatorId = :coordinatorId", { coordinatorId })
+        .where("tx.type IN ('call', 'gift') AND tx.coordinatorId = :coordinatorId", { coordinatorId })
         .select('COALESCE(SUM(tx.coordinatorCoins), 0)', 'coins').getRawOne(),
     ]);
     return {
@@ -145,16 +145,16 @@ export class CoordinatorsService {
   /** One user's revenue history for this coordinator (also after unlinking, for past earnings). */
   async userRevenue(coordinatorId: string, userId: string, rawPage = 1) {
     const linked = await this.users.existsBy({ id: userId, createdByCoordinatorId: coordinatorId, role: 'user' });
-    const earned = await this.db.getRepository(CoinTransaction).existsBy({ type: 'call', coordinatorId, receiverId: userId });
+    const earned = await this.db.getRepository(CoinTransaction).existsBy({ type: In(['call', 'gift']), coordinatorId, receiverId: userId });
     if (!linked && !earned) throw new NotFoundException('User not found in your workspace.');
     const user = await this.users.findOne({ where: { id: userId }, select: ['id', 'name', 'status'] });
     const page = Math.max(1, Math.floor(rawPage) || 1);
     const take = 30;
     const base = () => this.db.getRepository(CoinTransaction).createQueryBuilder('tx')
-      .where("tx.type = 'call' AND tx.coordinatorId = :coordinatorId AND tx.receiverId = :userId", { coordinatorId, userId });
+      .where("tx.type IN ('call', 'gift') AND tx.coordinatorId = :coordinatorId AND tx.receiverId = :userId", { coordinatorId, userId });
     const monthStart = monthStartIndia();
     const [all, month, rows, count] = await Promise.all([
-      base().select('COALESCE(SUM(tx.coordinatorCoins), 0)', 'coins').addSelect('COALESCE(SUM(tx.grossCoins), 0)', 'gross').addSelect('COUNT(*)', 'minutes').getRawOne(),
+      base().select('COALESCE(SUM(tx.coordinatorCoins), 0)', 'coins').addSelect('COALESCE(SUM(tx.grossCoins), 0)', 'gross').addSelect("COALESCE(SUM(CASE WHEN tx.type = 'call' THEN 1 ELSE 0 END), 0)", 'minutes').getRawOne(),
       base().andWhere('tx.createdAt >= :monthStart', { monthStart }).select('COALESCE(SUM(tx.coordinatorCoins), 0)', 'coins').getRawOne(),
       base().leftJoin(User, 'caller', 'caller.id = tx.senderId')
         .select(['tx.id AS id', 'tx.createdAt AS createdAt', 'tx.label AS label', 'tx.coordinatorCoins AS coins', 'tx.grossCoins AS gross', 'caller.name AS callerName'])

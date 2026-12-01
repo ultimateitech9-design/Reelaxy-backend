@@ -246,6 +246,29 @@ export class PayoutsService {
     };
   }
 
+  /** Owner cancellation and admin processing lock the same ledger row. */
+  async cancelWithdrawal(ownerType: PayoutOwnerType, ownerId: string, id: string) {
+    const transaction = await this.dataSource.transaction(async manager => {
+      const repository = manager.getRepository(CoinTransaction);
+      const tx = await repository.findOne({ where: { id, type: 'withdrawal' }, lock: { mode: 'pessimistic_write' } });
+      if (!tx || (ownerType === 'user' ? tx.userId !== ownerId : tx.coordinatorId !== ownerId || tx.userId !== null)) {
+        throw new NotFoundException('Withdrawal request not found.');
+      }
+      // Retried requests must never refund the balance twice.
+      if (tx.status === 'cancelled') return tx;
+      if (tx.status !== 'pending') throw new BadRequestException('Only pending withdrawal requests can be cancelled.');
+      const ownerRepository = ownerType === 'coordinator' ? manager.getRepository(Coordinator) : manager.getRepository(User);
+      const owner = await ownerRepository.findOne({ where: { id: ownerId }, lock: { mode: 'pessimistic_write' } });
+      if (!owner) throw new NotFoundException('Account not found.');
+      owner.earnedCoinBalance += tx.grossCoins;
+      if (ownerType === 'coordinator') await manager.getRepository(Coordinator).save(owner as Coordinator);
+      else await manager.getRepository(User).save(owner as User);
+      tx.status = 'cancelled';
+      return repository.save(tx);
+    });
+    return { id: transaction.id, status: transaction.status, message: 'Withdrawal cancelled. Coins have been returned to your earnings.' };
+  }
+
   /**
    * A member's wallet history, newest first, as signed amounts from their
    * point of view: purchases and earnings are positive, spending and
@@ -266,7 +289,7 @@ export class PayoutsService {
       switch (tx.type) {
         case 'recharge': coins = tx.grossCoins; wallet = 'coins'; break;
         case 'admin_credit': coins = tx.userCoins || tx.grossCoins; wallet = 'coins'; break;
-        case 'withdrawal': coins = -tx.grossCoins; wallet = 'earnings'; break;
+        case 'withdrawal': coins = tx.status === 'cancelled' || tx.status === 'rejected' ? 0 : -tx.grossCoins; wallet = 'earnings'; break;
         case 'gift':
         case 'call': coins = sent ? -tx.grossCoins : tx.userCoins; wallet = sent ? 'coins' : 'earnings'; break;
         default: coins = -tx.grossCoins; wallet = 'coins';

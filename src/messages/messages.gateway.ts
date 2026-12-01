@@ -18,8 +18,8 @@ import { VideoCall } from './video-call.entity';
 import { WebPushService } from '../push-notifications/web-push.service';
 import { DirectCallsService, UPGRADE_REQUIRED } from '../direct-calls/direct-calls.service';
 
-/** Grace period before a direct call is ended because a participant went offline. */
-const OFFLINE_END_DELAY_MS = 20_000;
+/** Allow a page reload to rejoin the same audio/video call. */
+const OFFLINE_END_DELAY_MS = 60_000;
 
 /** How long an unanswered call rings before it ends as missed. */
 const RING_SECONDS = 45;
@@ -40,7 +40,10 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     this.usersService.profileVisitorEvents.on('changed', this.visitorChanged);
     void this.usersService.resetAllPresence();
   }
-  onModuleDestroy() { this.usersService.profileVisitorEvents.off('changed', this.visitorChanged); }
+  onModuleDestroy() {
+    this.usersService.profileVisitorEvents.off('changed', this.visitorChanged);
+    for (const timer of this.disconnectTimers.values()) clearTimeout(timer);
+  }
   @WebSocketServer()
   server: Server;
 
@@ -53,6 +56,7 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
   // Active direct calls, so they can be ended if a participant goes offline
   // (otherwise per-minute billing would keep charging).
   private activeDirectCalls = new Map<string, { callerId: string; receiverId: string }>();
+  private disconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(
     private readonly messagesService: MessagesService,
@@ -250,6 +254,8 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     }
 
     if (userId) {
+      clearTimeout(this.disconnectTimers.get(userId));
+      this.disconnectTimers.delete(userId);
       const authenticatedUserId = userId;
       client.use(async (_packet, next) => {
         try {
@@ -290,12 +296,17 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
 
     if (disconnectedUserId) {
       const offlineUserId = disconnectedUserId;
-      for (const [callId, participants] of this.activeDirectCalls.entries()) {
-        if (participants.callerId !== offlineUserId && participants.receiverId !== offlineUserId) continue;
-        setTimeout(() => {
-          if (!this.isUserOnline(offlineUserId)) void this.endCallBySystem(callId, 'disconnected');
-        }, OFFLINE_END_DELAY_MS);
-      }
+      clearTimeout(this.disconnectTimers.get(offlineUserId));
+      this.disconnectTimers.set(offlineUserId, setTimeout(() => {
+        this.disconnectTimers.delete(offlineUserId);
+        if (this.isUserOnline(offlineUserId)) return;
+        void this.videoCallsService.busyCandidates(offlineUserId, RING_SECONDS).then(async calls => {
+          for (const call of calls) {
+            if (this.isUserOnline(offlineUserId)) return;
+            if (call.status === 'active') await this.endCallBySystem(call.id, 'disconnected');
+          }
+        }).catch(() => undefined);
+      }, OFFLINE_END_DELAY_MS));
       const now = new Date();
       await this.usersService.updatePresence(disconnectedUserId, false);
       await this.broadcastPresenceToMatches(disconnectedUserId, false, now);
@@ -653,6 +664,45 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     }
   }
 
+  /** Rejoin an active call without accepting it again or restarting billing. */
+  @SubscribeMessage('resumeVideoCall')
+  async handleResumeVideoCall(
+    @MessageBody() data: { callId: string; mediaReady?: boolean },
+    @ConnectedSocket() client: Socket,
+  ) {
+    const userId = this.getUserIdForSocket(client);
+    if (!userId) return { error: 'Not authenticated', retryable: true };
+    if (typeof data?.callId !== 'string' || !data.callId) return { error: 'Call not found.' };
+    const call = await this.videoCallsService.findById(data?.callId);
+    if (!call || (call.callerId !== userId && call.receiverId !== userId)) return { error: 'Call not found.' };
+    if (call.status !== 'active' || !call.startedAt) return { error: 'This call has ended.' };
+    const otherUserId = call.callerId === userId ? call.receiverId : call.callerId;
+    const otherUser = await this.videoCallsService.participant(otherUserId);
+    let limit: { endsAt: number; isFreeTrial: boolean; canTopUp: boolean; ratePerMinute?: number } | null = null;
+    if (call.mode === 'direct') {
+      const settings = await this.directCalls.settings();
+      const ratePerMinute = call.ratePerMinute ?? this.directCalls.rateFor(settings, call.callType);
+      if (call.isFreeTrial) {
+        limit = { endsAt: call.startedAt.getTime() + this.directCalls.freeSecondsFor(settings, call.callType) * 1000, isFreeTrial: true, canTopUp: call.callerId === userId };
+      } else if (call.callerId === userId) {
+        const summary = await this.directCalls.summary(userId);
+        limit = { endsAt: call.startedAt.getTime() + (call.billedMinutes + Math.floor(summary.balance / ratePerMinute)) * 60000, isFreeTrial: false, canTopUp: true, ratePerMinute };
+      }
+    } else {
+      const seconds = this.videoCallsService.planCallSeconds(call);
+      if (seconds) limit = { endsAt: call.startedAt.getTime() + seconds * 1000, isFreeTrial: true, canTopUp: call.callerId === userId };
+    }
+    if (limit && limit.endsAt <= Date.now()) {
+      await this.endCallBySystem(call.id, limit.isFreeTrial ? 'free_limit' : 'coins_exhausted');
+      return { error: 'The call time has run out.' };
+    }
+    if (data.mediaReady) {
+      // The original caller always offers, even when the receiver refreshed.
+      this.emitToUser(call.callerId, 'videoCallReconnect', { callId: call.id });
+    }
+    return { call, otherUser, limit };
+  }
+
   @SubscribeMessage('endVideoCall')
   async handleEndVideoCall(
     @MessageBody() data: { callId: string; otherUserId: string; status?: 'ended' | 'rejected' | 'missed' },
@@ -682,18 +732,21 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
   }
 
   @SubscribeMessage('videoSignal')
-  handleVideoSignal(
-    @MessageBody() data: { receiverId: string; callId: string; signalType: 'offer' | 'answer' | 'ice'; payload: unknown },
+  async handleVideoSignal(
+    @MessageBody() data: { receiverId: string; callId: string; signalType: 'offer' | 'answer' | 'ice'; payload: unknown; negotiationId?: string },
     @ConnectedSocket() client: Socket,
   ) {
     const senderId = this.getUserIdForSocket(client);
     if (!senderId) return { error: 'Not authenticated' };
-
+    const call = await this.videoCallsService.findById(data.callId);
+    if (!call || call.status !== 'active' || ![call.callerId, call.receiverId].includes(senderId)
+      || data.receiverId !== (call.callerId === senderId ? call.receiverId : call.callerId)) return { error: 'Invalid call signal.' };
     this.emitToUser(data.receiverId, 'videoSignal', {
       callId: data.callId,
       senderId,
       signalType: data.signalType,
       payload: data.payload,
+      negotiationId: data.negotiationId,
     });
   }
 }

@@ -43,4 +43,9 @@ export class PayoutsController {
   withdraw(@Request() req: any, @Body() body: WithdrawalRequest) {
     return this.payouts.requestWithdrawal('user', req.user.userId, body);
   }
+
+  @Post('withdrawals/:id/cancel')
+  cancel(@Request() req: any, @Param('id', ParseUUIDPipe) id: string) {
+    return this.payouts.cancelWithdrawal('user', req.user.userId, id);
+  }
 }

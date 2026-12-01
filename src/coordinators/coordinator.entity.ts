@@ -9,7 +9,7 @@ export class Coordinator {
   @Column({ select: false }) password: string;
   @Column({ default: 0 }) sessionVersion: number;
   @Column({ type: 'enum', enum: ['active', 'banned', 'deleted'], default: 'active' }) status: 'active' | 'banned' | 'deleted';
-  /** Share of direct-call coins earned from calls to users this coordinator created. */
+  /** Earnings from paid calls and gifts received by this agent's users. */
   @Column({ type: 'int', unsigned: true, default: 0 }) earnedCoinBalance: number;
   @Column({ type: 'datetime', nullable: true }) deletedAt: Date | null;
   @CreateDateColumn() createdAt: Date;
