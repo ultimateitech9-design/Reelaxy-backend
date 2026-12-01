@@ -115,6 +115,13 @@ export class DiscoveryService {
       .andWhere('LOWER(TRIM(user.gender)) IN (:...genders)', { genders })
       .andWhere('user.isGuest = 0')
       .andWhere("user.profession IS NOT NULL AND TRIM(user.profession) <> ''")
+      // Same as Discover: only blocked people are left out.
+      .andWhere((qb) => 'NOT EXISTS ' + qb.subQuery()
+        .select('relationship.id')
+        .from(MatchRelation, 'relationship')
+        .where('((relationship.senderId = :me AND relationship.receiverId = user.id) OR (relationship.receiverId = :me AND relationship.senderId = user.id))')
+        .andWhere("relationship.status = 'BLOCKED'")
+        .getQuery())
       .groupBy('LOWER(TRIM(user.profession))')
       .addGroupBy('TRIM(user.profession)')
       .orderBy('count', 'DESC')
@@ -239,7 +246,8 @@ export class DiscoveryService {
         .select('relationship.id')
         .from(MatchRelation, 'relationship')
         .where('((relationship.senderId = :currentUserId AND relationship.receiverId = user.id) OR (relationship.receiverId = :currentUserId AND relationship.senderId = user.id))')
-        .andWhere(filters.nameSearch ? "relationship.status = 'BLOCKED'" : '1 = 1')
+        // Reelaxy has no match flow: liked/friends still show in Discover; only blocks hide people.
+        .andWhere("relationship.status = 'BLOCKED'")
         .getQuery();
       return 'NOT EXISTS ' + relationship;
     });
