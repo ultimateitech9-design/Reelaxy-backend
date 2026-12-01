@@ -10,7 +10,7 @@ export class MatchesController {
   constructor(private readonly matchesService: MatchesService) {}
 
   @Get()
-  async getMatches(@Query('filter') filter: 'active' | 'sent' | 'received' | 'liked_me' | 'blocked' | 'messages', @Query('limit') limit: string, @Query('offset') offset: string, @Request() req) {
+  async getMatches(@Query('filter') filter: 'active' | 'sent' | 'received' | 'liked_me' | 'i_liked' | 'blocked' | 'messages', @Query('limit') limit: string, @Query('offset') offset: string, @Request() req) {
     const userId = req.user.userId;
     return this.matchesService.findForFilter(userId, filter, Number(limit) || 12, Number(offset) || 0);
   }

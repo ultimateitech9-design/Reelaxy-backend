@@ -177,7 +177,7 @@ export class MatchesService {
 
   async findForFilter(
     userId: string,
-    filter?: 'active' | 'sent' | 'received' | 'liked_me' | 'blocked' | 'messages',
+    filter?: 'active' | 'sent' | 'received' | 'liked_me' | 'i_liked' | 'blocked' | 'messages',
     limit = 12,
     offset = 0,
   ): Promise<any[]> {
@@ -203,6 +203,12 @@ export class MatchesService {
       // Everyone who liked me: pending likes to me, plus mutual likes (either side liked first).
       query.andWhere(
         '((match.status = :pending AND match.receiverId = :userId) OR (match.status = :matched AND (match.senderId = :userId OR match.receiverId = :userId)))',
+        { pending: MatchStatus.PENDING, matched: MatchStatus.MATCHED, userId },
+      );
+    } else if (filter === 'i_liked') {
+      // Everyone I liked: my pending likes, plus mutual likes.
+      query.andWhere(
+        '((match.status = :pending AND match.senderId = :userId) OR (match.status = :matched AND (match.senderId = :userId OR match.receiverId = :userId)))',
         { pending: MatchStatus.PENDING, matched: MatchStatus.MATCHED, userId },
       );
     } else if (filter === 'blocked') {
