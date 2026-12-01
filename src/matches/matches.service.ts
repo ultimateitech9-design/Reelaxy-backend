@@ -101,6 +101,7 @@ export class MatchesService {
       const summary = summaries.get(match.id);
       return {
         ...match,
+        isLiked: match.senderId === userId ? match.senderLiked : match.receiverLiked,
         sender: this.serializeUser(match.sender, viewer),
         receiver: this.serializeUser(match.receiver, viewer),
         lastMessage: summary?.lastMessage || 'No messages yet.',
@@ -200,16 +201,14 @@ export class MatchesService {
     } else if (filter === 'received') {
       query.andWhere('match.status = :status AND match.receiverId = :userId', { status: MatchStatus.PENDING, userId });
     } else if (filter === 'liked_me') {
-      // Everyone who liked me: pending likes to me, plus mutual likes (either side liked first).
       query.andWhere(
-        '((match.status = :pending AND match.receiverId = :userId) OR (match.status = :matched AND (match.senderId = :userId OR match.receiverId = :userId)))',
-        { pending: MatchStatus.PENDING, matched: MatchStatus.MATCHED, userId },
+        "match.status <> 'BLOCKED' AND ((match.receiverId = :userId AND match.senderLiked = 1) OR (match.senderId = :userId AND match.receiverLiked = 1))",
+        { userId },
       );
     } else if (filter === 'i_liked') {
-      // Everyone I liked: my pending likes, plus mutual likes.
       query.andWhere(
-        '((match.status = :pending AND match.senderId = :userId) OR (match.status = :matched AND (match.senderId = :userId OR match.receiverId = :userId)))',
-        { pending: MatchStatus.PENDING, matched: MatchStatus.MATCHED, userId },
+        "match.status <> 'BLOCKED' AND ((match.senderId = :userId AND match.senderLiked = 1) OR (match.receiverId = :userId AND match.receiverLiked = 1))",
+        { userId },
       );
     } else if (filter === 'blocked') {
       query.andWhere(
@@ -262,62 +261,43 @@ export class MatchesService {
   }
 
   async create(senderId: string, receiverId: string): Promise<MatchRelation> {
-    const match = this.matchesRepository.create({ senderId, receiverId, status: MatchStatus.PENDING });
+    const match = this.matchesRepository.create({ senderId, receiverId, status: MatchStatus.PENDING, senderLiked: true, receiverLiked: false });
     return this.matchesRepository.save(match);
   }
 
-  async swipe(senderId: string, receiverId: string, action: 'like' | 'pass'): Promise<MatchRelation> {
-    if (action !== 'like' && action !== 'pass') throw new BadRequestException('Unsupported action.');
+  async swipe(senderId: string, receiverId: string, action: 'like' | 'unlike' | 'pass') {
+    if (!['like', 'unlike', 'pass'].includes(action)) throw new BadRequestException('Unsupported action.');
     if (!receiverId) throw new BadRequestException('receiverId is required.');
     if (senderId === receiverId) throw new BadRequestException('You cannot swipe on your own profile.');
-
-    const receiver = await this.userRepo.findOne({ where: { id: receiverId } });
-    if (!receiver) throw new NotFoundException('Profile not found.');
-
-    const existing = await this.findExisting(senderId, receiverId);
-
-    if (existing?.status === MatchStatus.BLOCKED) {
-      throw new BadRequestException('This profile is blocked.');
-    }
-
-    if (action === 'pass') {
-      const match = existing || this.matchesRepository.create({ senderId, receiverId });
-      match.senderId = senderId;
-      match.receiverId = receiverId;
-      match.status = MatchStatus.DECLINED;
-      return this.matchesRepository.save(match);
-    }
-
-    // Retrying the same outgoing like (for example after login or a double
-    // click) is idempotent and must not consume another daily like.
-    if (existing?.status === MatchStatus.MATCHED) return existing;
-    if (existing?.status === MatchStatus.PENDING && existing.senderId === senderId) return existing;
-
-    // Likes are free and unlimited on Reelaxy.
-
-    if (existing) {
-      const isIncomingLike = existing.senderId === receiverId && existing.receiverId === senderId;
-      if (existing.status === MatchStatus.PENDING && isIncomingLike) {
-        // Only the member performing the matching action must have capacity.
-        // The other member may still receive the match in a locked state.
-        await this.assertMatchCapacity(senderId);
-        existing.status = MatchStatus.MATCHED;
-        return this.matchesRepository.save(existing);
+    return this.matchesRepository.manager.transaction(async manager => {
+      // Lock the pair in a stable order, including when no relation exists yet.
+      const users = await manager.getRepository(User).createQueryBuilder('user')
+        .select(['user.id'])
+        .where('user.id IN (:...ids)', { ids: [senderId, receiverId] }).orderBy('user.id', 'ASC')
+        .setLock('pessimistic_write').getMany();
+      if (users.length !== 2) throw new NotFoundException('Profile not found.');
+      const repository = manager.getRepository(MatchRelation);
+      const existing = await repository.findOne({ where: [{ senderId, receiverId }, { senderId: receiverId, receiverId: senderId }], lock: { mode: 'pessimistic_write' } });
+      if (existing?.status === MatchStatus.BLOCKED) throw new BadRequestException('This profile is blocked.');
+      if (!existing && action === 'unlike') return { isLiked: false };
+      const match = existing || repository.create({ senderId, receiverId, senderLiked: false, receiverLiked: false });
+      const liked = action === 'like';
+      if (match.senderId === senderId) match.senderLiked = liked;
+      else match.receiverLiked = liked;
+      // Once a chat is open, unliking must not remove its messages or access.
+      if (match.status !== MatchStatus.MATCHED) {
+        if (match.senderLiked && match.receiverLiked) match.status = MatchStatus.MATCHED;
+        else if (match.senderLiked || match.receiverLiked) {
+          if (!match.senderLiked) {
+            [match.senderId, match.receiverId] = [match.receiverId, match.senderId];
+            [match.senderLiked, match.receiverLiked] = [match.receiverLiked, match.senderLiked];
+          }
+          match.status = MatchStatus.PENDING;
+        } else match.status = MatchStatus.DECLINED;
       }
-
-      existing.senderId = senderId;
-      existing.receiverId = receiverId;
-      existing.status = MatchStatus.PENDING;
-      return this.matchesRepository.save(existing);
-    }
-
-    return this.matchesRepository.save(
-      this.matchesRepository.create({
-        senderId,
-        receiverId,
-        status: MatchStatus.PENDING,
-      }),
-    );
+      const saved = await repository.save(match);
+      return { ...saved, isLiked: saved.senderId === senderId ? saved.senderLiked : saved.receiverLiked };
+    });
   }
 
   async updateStatus(id: string, status: MatchStatus): Promise<MatchRelation | null> {
@@ -359,10 +339,14 @@ export class MatchesService {
       // their allowance, enrichMatches keeps this new match blurred for them.
       if (userId) await this.assertMatchCapacity(userId);
       match.status = MatchStatus.MATCHED;
+      match.senderLiked = true;
+      match.receiverLiked = true;
       return this.matchesRepository.save(match);
     }
 
     match.status = MatchStatus.DECLINED;
+    match.senderLiked = false;
+    match.receiverLiked = false;
     return this.matchesRepository.save(match);
   }
 

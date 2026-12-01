@@ -416,6 +416,10 @@ export class DiscoveryService {
         .addSelect('COALESCE(JSON_LENGTH(user.photos), 0)', 'profilePhotoCount')
         .setParameters(query.getParameters());
       if (!filters.compact) hydrate.addSelect("JSON_UNQUOTE(JSON_EXTRACT(user.photos, '$[0]'))", 'primaryPhoto');
+      hydrate.addSelect(qb => qb.select('CASE WHEN liked.senderId = :currentUserId THEN liked.senderLiked ELSE liked.receiverLiked END')
+        .from(MatchRelation, 'liked')
+        .where('((liked.senderId = :currentUserId AND liked.receiverId = user.id) OR (liked.receiverId = :currentUserId AND liked.senderId = user.id))')
+        .limit(1), 'viewerLiked');
       query.expressionMap.selects.filter(select => select.aliasName?.startsWith('searchRelationship'))
         .forEach(select => hydrate.addSelect(select.selection, select.aliasName));
       const hydrated = await hydrate.getRawAndEntities();
@@ -424,6 +428,7 @@ export class DiscoveryService {
         __photoCount: Number(row.profilePhotoCount) || 0,
         __relationshipStatus: row.searchRelationshipStatus || null,
         __relationshipId: row.searchRelationshipId || null,
+        __isLiked: Boolean(Number(row.viewerLiked)),
       }));
       const byId = new Map(hydrated.entities.map(user => [user.id, user]));
       users = pageUsers.map(user => byId.get(user.id)).filter((user): user is User => Boolean(user));
@@ -435,6 +440,7 @@ export class DiscoveryService {
       const visiblePhotos = primaryPhoto ? [primaryPhoto] : [];
       return {
         id: user.id,
+        isLiked: (user as any).__isLiked === true,
         hasPhoto: ((user as any).__photoCount || 0) > 0,
         ...(filters.nameSearch ? { relationshipStatus: (user as any).__relationshipStatus, relationshipId: (user as any).__relationshipId } : {}),
         name: user.name,

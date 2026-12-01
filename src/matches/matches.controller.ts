@@ -21,7 +21,7 @@ export class MatchesController {
   }
 
   @Post('swipe')
-  async swipeProfile(@Request() req, @Body('receiverId') receiverId: string, @Body('action') action: 'like' | 'pass') {
+  async swipeProfile(@Request() req, @Body('receiverId') receiverId: string, @Body('action') action: 'like' | 'unlike' | 'pass') {
     const userId = req.user.userId;
     return this.matchesService.swipe(userId, receiverId, action);
   }

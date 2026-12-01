@@ -34,6 +34,12 @@ export class MatchRelation {
   })
   status: MatchStatus;
 
+  @Column({ default: false })
+  senderLiked: boolean;
+
+  @Column({ default: false })
+  receiverLiked: boolean;
+
 
   @Column({ type: 'varchar', length: 36, nullable: true })
   blockedByUserId: string | null;

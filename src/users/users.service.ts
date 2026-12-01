@@ -393,14 +393,12 @@ export class UsersService {
       .andWhere('view.createdAt >= :sevenDaysAgo', { sevenDaysAgo })
       .getRawOne();
 
-    const receivedLikes = await this.matchRepo.find({
-      where: [
-        { receiverId: userId, status: MatchStatus.PENDING },
-        { receiverId: userId, status: MatchStatus.MATCHED },
-      ],
-      select: ['senderId'],
-    });
-    const likerIds = [...new Set(receivedLikes.map((like) => like.senderId))];
+    const receivedLikes = await this.matchRepo.createQueryBuilder('relation')
+      .select(['relation.senderId', 'relation.receiverId'])
+      .where("relation.status <> 'BLOCKED'")
+      .andWhere('((relation.receiverId = :userId AND relation.senderLiked = 1) OR (relation.senderId = :userId AND relation.receiverLiked = 1))', { userId })
+      .getMany();
+    const likerIds = [...new Set(receivedLikes.map(like => like.senderId === userId ? like.receiverId : like.senderId))];
     const likers = likerIds.length
       ? await this.userRepo.createQueryBuilder('user')
         .where('user.id IN (:...likerIds)', { likerIds })
