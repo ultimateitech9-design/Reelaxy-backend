@@ -170,6 +170,7 @@ export class DiscoveryService {
         'user.id',
         'user.name',
         'user.gender',
+        'user.isGuest',
         'user.birthDate',
         'user.profession',
         'user.religion',
@@ -214,7 +215,8 @@ export class DiscoveryService {
     if (filters.compact) {
       // Search rows should not transfer full base64 photos or card biographies.
       query.select(['user.id', 'user.name', 'user.gender', 'user.birthDate', 'user.profession', 'user.city', 'user.plan', 'user.planExpiresAt', 'user.isVerified', 'user.photosVisibleToNonMatches', 'user.showDistance', 'user.locationLatitude', 'user.locationLongitude', 'user.createdAt'])
-        .addSelect('COALESCE(JSON_LENGTH(user.photos), 0)', 'profilePhotoCount');
+        .addSelect('COALESCE(JSON_LENGTH(user.photos), 0)', 'profilePhotoCount')
+        .addSelect('user.isGuest');
     }
     const excludedQueueIds = [...new Set((filters.excludeIds || []).filter((id) => id && id !== currentUserId))].slice(0, 24);
     if (excludedQueueIds.length > 0) {
@@ -437,6 +439,7 @@ export class DiscoveryService {
         ...(filters.nameSearch ? { relationshipStatus: (user as any).__relationshipStatus, relationshipId: (user as any).__relationshipId } : {}),
         name: user.name,
         gender: user.gender,
+        isGuest: user.isGuest,
         birthDate: user.birthDate,
         age: user.age, // Serialize the virtual getter
         profession: user.profession,
