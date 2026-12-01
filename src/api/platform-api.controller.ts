@@ -1216,6 +1216,7 @@ export class PlatformApiController {
         userRegistrations: value.userRegistrations ?? true,
         matchingSystem: value.matchingSystem ?? true,
         premiumMemberships: value.premiumMemberships ?? true,
+        chatEmoji: value.chatEmoji ?? true,
       },
     };
   }

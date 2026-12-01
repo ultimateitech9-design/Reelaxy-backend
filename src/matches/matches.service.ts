@@ -1,3 +1,4 @@
+import { distanceBetweenKm } from '../location/distance';
 import { activeBlockScope, applyBlock, BlockScope, removeBlock } from './block-scope';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -32,10 +33,14 @@ export class MatchesService {
     }
   }
 
-  private serializeUser(user?: User): any {
+  private serializeUser(user?: User, viewer?: Pick<User, 'locationLatitude' | 'locationLongitude'> | null): any {
     if (!user) return null;
     return {
       id: user.id,
+      // Distance only (never coordinates), and only when the member shares it.
+      distanceKm: viewer && user.showDistance !== false
+        ? distanceBetweenKm(viewer.locationLatitude, viewer.locationLongitude, user.locationLatitude, user.locationLongitude)
+        : null,
       name: user.name,
       age: user.age,
       // `photos[0]` is the card image. Do not duplicate the same large base64
@@ -60,7 +65,9 @@ export class MatchesService {
       .leftJoin('match.receiver', 'receiver')
       .addSelect([
         'sender.id', 'sender.name', 'sender.birthDate', 'sender.bio', 'sender.photos', 'sender.isOnline', 'sender.showOnlineStatus', 'sender.status',
+        'sender.locationLatitude', 'sender.locationLongitude', 'sender.showDistance',
         'receiver.id', 'receiver.name', 'receiver.birthDate', 'receiver.bio', 'receiver.photos', 'receiver.isOnline', 'receiver.showOnlineStatus', 'receiver.status',
+        'receiver.locationLatitude', 'receiver.locationLongitude', 'receiver.showDistance',
       ]);
   }
 
@@ -89,12 +96,13 @@ export class MatchesService {
       .getRawMany<{ conversationId: string; lastMessageTime: string | Date | null; unreadCount: string; lastMessage: string | null }>();
 
     const summaries = new Map(messageSummary.map((row) => [row.conversationId, row]));
+    const viewer = await this.userRepo.findOne({ where: { id: userId }, select: ['id', 'locationLatitude', 'locationLongitude'] });
     const enriched = matches.map((match) => {
       const summary = summaries.get(match.id);
       return {
         ...match,
-        sender: this.serializeUser(match.sender),
-        receiver: this.serializeUser(match.receiver),
+        sender: this.serializeUser(match.sender, viewer),
+        receiver: this.serializeUser(match.receiver, viewer),
         lastMessage: summary?.lastMessage || 'No messages yet.',
         lastMessageTime: summary?.lastMessageTime || match.createdAt,
         unreadCount: Number(summary?.unreadCount || 0),

@@ -1,3 +1,4 @@
+import { AppConfigController } from './app-config.controller';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { PlatformApiController } from './platform-api.controller';
@@ -32,7 +33,7 @@ import { PaymentsModule } from '../payments/payments.module';
       PlatformRole,
     ]),
   ],
-  controllers: [PlatformApiController],
+  controllers: [PlatformApiController, AppConfigController],
   providers: [RolesGuard, UserActivityService, AdminAccountsService],
 })
 export class ApiModule {}
