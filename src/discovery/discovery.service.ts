@@ -81,11 +81,10 @@ export class DiscoveryService {
    * Who a member sees in Discover: women see men, everyone else (men, guests,
    * others) sees women.
    */
-  private async discoverGendersFor(currentUserId: string, knownGender?: string | null) {
-    const gender = knownGender !== undefined
-      ? knownGender
-      : (await this.userRepo.findOne({ where: { id: currentUserId }, select: ['id', 'gender'] }))?.gender;
-    return canonicalGender(gender) === 'female' ? GENDER_ALIASES.male : GENDER_ALIASES.female;
+  private async discoverGendersFor(currentUserId: string) {
+    const viewer = await this.userRepo.findOne({ where: { id: currentUserId }, select: ['id', 'gender', 'isGuest'] });
+    // Only a real (non-guest) woman browses men; guests and everyone else browse women.
+    return !viewer?.isGuest && canonicalGender(viewer?.gender) === 'female' ? GENDER_ALIASES.male : GENDER_ALIASES.female;
   }
 
   /** Languages entered by the people this member can discover, most common first. Only real data. */
@@ -142,6 +141,7 @@ export class DiscoveryService {
         'onlyShowVerifiedProfiles',
         'locationLatitude',
         'locationLongitude',
+        'isGuest',
       ],
     });
     const ageMin = clampAge(filters.ageMin, DEFAULT_MIN_AGE);
@@ -191,14 +191,18 @@ export class DiscoveryService {
       .where('user.id != :currentUserId', { currentUserId })
       // Only show active and verified users
       .andWhere('user.status = :status', { status: 'active' })
-      // Guest accounts have no profile to show, so they never appear in Discover.
-      .andWhere('user.isGuest = 0')
       .andWhere('user.role = :role', { role: 'user' })
-      .andWhere('user.birthDate IS NOT NULL')
-      .andWhere('user.birthDate BETWEEN :minBirthDate AND :maxBirthDate', {
-        minBirthDate: toDateOnly(minBirthDate),
-        maxBirthDate,
-      });
+      .setParameters({ minBirthDate: toDateOnly(minBirthDate), maxBirthDate });
+    // Women also see guests (most guests are men trying Reelaxy). Guests have no
+    // birth date, so the age filter only applies to them when they've added one.
+    // Everyone else never sees guests.
+    const viewerIsWoman = !currentUser?.isGuest && canonicalGender(currentUser?.gender) === 'female';
+    if (viewerIsWoman) {
+      query.andWhere(`((user.isGuest = 0 AND user.birthDate BETWEEN :minBirthDate AND :maxBirthDate)
+        OR (user.isGuest = 1 AND (user.birthDate IS NULL OR user.birthDate BETWEEN :minBirthDate AND :maxBirthDate)))`);
+    } else {
+      query.andWhere('user.isGuest = 0').andWhere('user.birthDate BETWEEN :minBirthDate AND :maxBirthDate');
+    }
 
     if (filters.compact) {
       // Search rows should not transfer full base64 photos or card biographies.
@@ -213,16 +217,21 @@ export class DiscoveryService {
     const currentGender = canonicalGender(currentUser?.gender);
     const rawRequestedGender = String(filters.interestedIn || 'everyone').trim().toLowerCase();
     const requestedGender = rawRequestedGender === 'everyone' ? 'everyone' : canonicalGender(rawRequestedGender);
-    // Discover shows women to men and guests, and men to women (no gender filter in the app).
-    void requestedGender;
-    const genderGroups = [currentGender === 'female' ? GENDER_ALIASES.male : GENDER_ALIASES.female];
+    // Discover shows women to men and guests, and men (plus guests) to women. No gender filter in the app.
+    void requestedGender; void currentGender;
+    const genderGroups = [viewerIsWoman ? GENDER_ALIASES.male : GENDER_ALIASES.female];
     const visibleGenders = [...new Set(genderGroups.flat())];
     const genderRankParts = genderGroups.map((_, index) =>
       'WHEN LOWER(TRIM(user.gender)) IN (:...genderRank' + index + ') THEN ' + index,
     );
     query
-      .andWhere('LOWER(TRIM(user.gender)) IN (:...visibleGenders)', { visibleGenders })
-      .addSelect('CASE ' + genderRankParts.join(' ') + ' ELSE ' + genderGroups.length + ' END', 'genderPreferenceScore');
+      .andWhere(viewerIsWoman
+        // Guests usually have no gender; one who set "female" is not shown to women.
+        ? "(LOWER(TRIM(user.gender)) IN (:...visibleGenders) OR (user.isGuest = 1 AND (user.gender IS NULL OR TRIM(user.gender) = '')))"
+        : 'LOWER(TRIM(user.gender)) IN (:...visibleGenders)', { visibleGenders })
+      .addSelect('CASE ' + genderRankParts.join(' ') + ' ELSE ' + genderGroups.length + ' END', 'genderPreferenceScore')
+      // Numeric sort key (keyset cursors need a selected alias, not a raw column).
+      .addSelect('CASE WHEN user.isGuest = 1 THEN 1 ELSE 0 END', 'guestScore');
     genderGroups.forEach((group, index) => query.setParameter('genderRank' + index, group));
 
     query.andWhere((qb) => {
@@ -263,6 +272,8 @@ export class DiscoveryService {
         searchIds.forEach((id, index) => query.setParameter(`rank${index}`, id));
         query
           .orderBy('genderPreferenceScore', 'ASC')
+          // Real profiles before guests (guests have no photos or details).
+          .addOrderBy('guestScore', 'ASC')
           .addOrderBy(`CASE user.id ${rankSql} ELSE ${searchIds.length} END`, 'ASC');
       } else {
         query.andWhere('(LOWER(user.name) LIKE :search OR LOWER(user.city) LIKE :search OR LOWER(user.profession) LIKE :search)', {
@@ -346,6 +357,8 @@ export class DiscoveryService {
           ...(filters.goals?.length ? { preferredGoals: filters.goals } : {}),
         })
         .orderBy('genderPreferenceScore', 'ASC')
+          // Real profiles before guests (guests have no photos or details).
+          .addOrderBy('guestScore', 'ASC')
         .addOrderBy('relationshipGoalScore', 'ASC')
         .addOrderBy('locationMissingScore', 'ASC')
         .addOrderBy('distanceScore', 'ASC')

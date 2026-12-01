@@ -61,7 +61,8 @@ export class CoordinatorsService {
         .select(['tx.id AS id', 'tx.createdAt AS createdAt', 'tx.coordinatorCoins AS coins', 'tx.label AS label', 'user.name AS name'])
         .orderBy('tx.createdAt', 'DESC').limit(20).getRawMany(),
       tx().andWhere('tx.createdAt >= :sixMonthsAgo', { sixMonthsAgo })
-        .select("DATE_FORMAT(tx.createdAt, '%Y-%m')", 'month')
+        // Group by Indian month (DB stores UTC).
+        .select("DATE_FORMAT(CONVERT_TZ(tx.createdAt, '+00:00', '+05:30'), '%Y-%m')", 'month')
         .addSelect('COALESCE(SUM(tx.coordinatorCoins), 0)', 'coins')
         .groupBy('month').orderBy('month', 'ASC').getRawMany(),
     ]);
@@ -81,6 +82,106 @@ export class CoordinatorsService {
       byUser: byUser.map((row) => ({ userId: row.userId, name: row.name, coins: Number(row.coins) || 0, minutes: Number(row.minutes) || 0 })),
       recent: recent.map((row) => ({ id: row.id, createdAt: row.createdAt, coins: Number(row.coins) || 0, label: row.label, name: row.name })),
     };
+  }
+
+  /** IST calendar date (YYYY-MM-DD) -> UTC Date at that day's start (00:00 IST). */
+  private istDayStart(date: string) {
+    const [y, m, d] = date.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d) - 330 * 60_000);
+  }
+
+  private istToday() {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  }
+
+  /**
+   * Earnings report for a date range (Indian dates, both inclusive; default this month):
+   * totals, a daily series, and every user ranked by the revenue they brought in.
+   */
+  async earningsReport(coordinatorId: string, rawFrom?: string, rawTo?: string) {
+    const coordinator = await this.coordinators.findOne({ where: { id: coordinatorId } });
+    if (!coordinator) throw new NotFoundException('Coordinator not found.');
+    const valid = (v?: string) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(this.istDayStart(v).getTime()) ? v : null);
+    const today = this.istToday();
+    const to = valid(rawTo) ?? today;
+    const from = valid(rawFrom) ?? `${today.slice(0, 7)}-01`;
+    if (from > to) throw new BadRequestException('"From" date must be before "To" date.');
+    const start = this.istDayStart(from);
+    const end = new Date(this.istDayStart(to).getTime() + 86_400_000);
+    if (end.getTime() - start.getTime() > 400 * 86_400_000) throw new BadRequestException('Choose a range of up to about 13 months.');
+
+    const tx = () => this.db.getRepository(CoinTransaction).createQueryBuilder('tx')
+      .where("tx.type = 'call' AND tx.coordinatorId = :coordinatorId", { coordinatorId })
+      .andWhere('tx.createdAt >= :start AND tx.createdAt < :end', { start, end });
+    const [totals, leaderboard, daily, allTime] = await Promise.all([
+      tx().select('COALESCE(SUM(tx.coordinatorCoins), 0)', 'coins').addSelect('COALESCE(SUM(tx.grossCoins), 0)', 'gross')
+        .addSelect('COUNT(*)', 'minutes').addSelect('COUNT(DISTINCT tx.receiverId)', 'users').getRawOne(),
+      tx().leftJoin(User, 'user', 'user.id = tx.receiverId')
+        .select('tx.receiverId', 'userId').addSelect('user.name', 'name').addSelect('user.createdByCoordinatorId', 'linkedTo')
+        .addSelect('SUM(tx.coordinatorCoins)', 'coins').addSelect('SUM(tx.grossCoins)', 'gross').addSelect('COUNT(*)', 'minutes')
+        .addSelect('MAX(tx.createdAt)', 'lastEarnedAt')
+        .groupBy('tx.receiverId').addGroupBy('user.name').addGroupBy('user.createdByCoordinatorId')
+        .orderBy('coins', 'DESC').addOrderBy('minutes', 'DESC').limit(200).getRawMany(),
+      tx().select("DATE_FORMAT(CONVERT_TZ(tx.createdAt, '+00:00', '+05:30'), '%Y-%m-%d')", 'day')
+        .addSelect('COALESCE(SUM(tx.coordinatorCoins), 0)', 'coins').groupBy('day').orderBy('day', 'ASC').getRawMany(),
+      this.db.getRepository(CoinTransaction).createQueryBuilder('tx')
+        .where("tx.type = 'call' AND tx.coordinatorId = :coordinatorId", { coordinatorId })
+        .select('COALESCE(SUM(tx.coordinatorCoins), 0)', 'coins').getRawOne(),
+    ]);
+    return {
+      from, to,
+      balance: coordinator.earnedCoinBalance,
+      allTime: Number(allTime?.coins) || 0,
+      totals: { coins: Number(totals?.coins) || 0, gross: Number(totals?.gross) || 0, minutes: Number(totals?.minutes) || 0, users: Number(totals?.users) || 0 },
+      daily: (daily as any[]).map((row) => ({ day: row.day, coins: Number(row.coins) || 0 })),
+      leaderboard: (leaderboard as any[]).map((row, index) => ({
+        rank: index + 1, userId: row.userId, name: row.name || 'Deleted user',
+        coins: Number(row.coins) || 0, gross: Number(row.gross) || 0, minutes: Number(row.minutes) || 0,
+        lastEarnedAt: row.lastEarnedAt, linked: row.linkedTo === coordinatorId,
+      })),
+    };
+  }
+
+  /** One user's revenue history for this coordinator (also after unlinking, for past earnings). */
+  async userRevenue(coordinatorId: string, userId: string, rawPage = 1) {
+    const linked = await this.users.existsBy({ id: userId, createdByCoordinatorId: coordinatorId, role: 'user' });
+    const earned = await this.db.getRepository(CoinTransaction).existsBy({ type: 'call', coordinatorId, receiverId: userId });
+    if (!linked && !earned) throw new NotFoundException('User not found in your workspace.');
+    const user = await this.users.findOne({ where: { id: userId }, select: ['id', 'name', 'status'] });
+    const page = Math.max(1, Math.floor(rawPage) || 1);
+    const take = 30;
+    const base = () => this.db.getRepository(CoinTransaction).createQueryBuilder('tx')
+      .where("tx.type = 'call' AND tx.coordinatorId = :coordinatorId AND tx.receiverId = :userId", { coordinatorId, userId });
+    const monthStart = monthStartIndia();
+    const [all, month, rows, count] = await Promise.all([
+      base().select('COALESCE(SUM(tx.coordinatorCoins), 0)', 'coins').addSelect('COALESCE(SUM(tx.grossCoins), 0)', 'gross').addSelect('COUNT(*)', 'minutes').getRawOne(),
+      base().andWhere('tx.createdAt >= :monthStart', { monthStart }).select('COALESCE(SUM(tx.coordinatorCoins), 0)', 'coins').getRawOne(),
+      base().leftJoin(User, 'caller', 'caller.id = tx.senderId')
+        .select(['tx.id AS id', 'tx.createdAt AS createdAt', 'tx.label AS label', 'tx.coordinatorCoins AS coins', 'tx.grossCoins AS gross', 'caller.name AS callerName'])
+        .orderBy('tx.createdAt', 'DESC').offset((page - 1) * take).limit(take).getRawMany(),
+      base().getCount(),
+    ]);
+    return {
+      user: { id: userId, name: user?.name || 'Deleted user', status: user?.status ?? 'deleted', linked },
+      totals: { coins: Number(all?.coins) || 0, gross: Number(all?.gross) || 0, minutes: Number(all?.minutes) || 0, thisMonth: Number(month?.coins) || 0 },
+      items: (rows as any[]).map((row) => ({ id: row.id, createdAt: row.createdAt, label: row.label, coins: Number(row.coins) || 0, gross: Number(row.gross) || 0, callerName: row.callerName || 'Someone' })),
+      page,
+      pages: Math.max(1, Math.ceil(count / take)),
+    };
+  }
+
+  /** Remove a user from this coordinator's workspace. Future call earnings no longer go to the coordinator. */
+  async unlinkUser(coordinatorId: string, userId: string) {
+    const user = await this.users.findOne({ where: { id: userId, createdByCoordinatorId: coordinatorId, role: 'user' }, select: ['id', 'name'] });
+    if (!user) throw new NotFoundException('User not found in your workspace.');
+    await this.db.transaction(async (manager) => {
+      await manager.getRepository(User).update(userId, { createdByCoordinatorId: null });
+      await manager.save(AuditLog, manager.create(AuditLog, {
+        user: user.name, userId: user.id, activity: `Coordinator ${coordinatorId} unlinked user ${userId}`,
+        action: 'Update', module: 'Coordinator Users', role: 'coordinator',
+      }));
+    });
+    return { success: true, message: `${user.name} has been removed from your workspace.` };
   }
 
   publicCoordinator(coordinator: Coordinator) { return { id: coordinator.id, name: coordinator.name, email: coordinator.email, createdAt: coordinator.createdAt }; }

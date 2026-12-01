@@ -371,6 +371,8 @@ export class AuthService {
       status: 'active',
       onboardingCompleted: true,
       isGuest: true,
+      // Guests count as men: they see women in Discover, and women see them.
+      gender: 'male',
     }));
 
     // Guests can join with an invite; the reward is paid once they make the account permanent.

@@ -15,6 +15,7 @@ export class CoordinatorsController {
   @Get('me') @UseGuards(CoordinatorGuard) me(@Req() req: any) { return { coordinator: this.service.publicCoordinator(req.coordinator) }; }
   @Post('auth/logout') @UseGuards(CoordinatorGuard) logout(@Req() req: any) { return this.service.logout(req.coordinator.id); }
   @Get('earnings') @UseGuards(CoordinatorGuard) earnings(@Req() req: any) { return this.service.earnings(req.coordinator.id); }
+  @Get('earnings/report') @UseGuards(CoordinatorGuard) earningsReport(@Req() req: any, @Query('from') from?: string, @Query('to') to?: string) { return this.service.earningsReport(req.coordinator.id, from, to); }
   @Get('payout-accounts') @UseGuards(CoordinatorGuard) payoutAccounts(@Req() req: any) { return this.payouts.listAccounts('coordinator', req.coordinator.id); }
   @Post('payout-accounts') @UseGuards(CoordinatorGuard) createPayoutAccount(@Req() req: any, @Body() body: PayoutInput) { return this.payouts.createAccount('coordinator', req.coordinator.id, body); }
   @Patch('payout-accounts/:id') @UseGuards(CoordinatorGuard) updatePayoutAccount(@Req() req: any, @Param('id', ParseUUIDPipe) id: string, @Body() body: PayoutInput) { return this.payouts.updateAccount('coordinator', req.coordinator.id, id, body); }
@@ -25,6 +26,8 @@ export class CoordinatorsController {
   @Get('users/export') @UseGuards(CoordinatorGuard) exportUsers(@Req() req: any, @Query('cursor') cursor?: string) { return this.service.exportUsers(req.coordinator.id, cursor); }
   @Get('users/:id') @UseGuards(CoordinatorGuard) user(@Req() req: any, @Param('id', ParseUUIDPipe) id: string) { return this.service.userDetails(req.coordinator.id, id); }
   @Get('users/:id/activity') @UseGuards(CoordinatorGuard) activity(@Req() req: any, @Param('id', ParseUUIDPipe) id: string, @Query('page') page?: string) { return this.service.userActivity(req.coordinator.id, id, Number(page || 1)); }
+  @Get('users/:id/revenue') @UseGuards(CoordinatorGuard) userRevenue(@Req() req: any, @Param('id', ParseUUIDPipe) id: string, @Query('page') page?: string) { return this.service.userRevenue(req.coordinator.id, id, Number(page || 1)); }
+  @Post('users/:id/unlink') @UseGuards(CoordinatorGuard) unlink(@Req() req: any, @Param('id', ParseUUIDPipe) id: string) { return this.service.unlinkUser(req.coordinator.id, id); }
   @Post('users/:id/ban') @UseGuards(CoordinatorGuard) ban(@Req() req: any, @Param('id', ParseUUIDPipe) id: string) { return this.service.moderateUser(req.coordinator.id, id, 'ban'); }
   @Post('users/:id/delete') @UseGuards(CoordinatorGuard) delete(@Req() req: any, @Param('id', ParseUUIDPipe) id: string) { return this.service.moderateUser(req.coordinator.id, id, 'delete'); }
   @Post('users/:id/photo') @UseGuards(CoordinatorGuard) updatePhoto(@Req() req: any, @Param('id', ParseUUIDPipe) id: string, @Body() body: CoordinatorPhotoDto) { this.service.throttle(`photo:${req.coordinator.id}`, 30); return this.service.updatePhoto(req.coordinator.id, id, body.photo); }
