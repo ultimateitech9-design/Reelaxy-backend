@@ -15,6 +15,7 @@ import { PLAN_CALLS_USED, VideoCallsService } from './video-calls.service';
 import { UsersService } from '../users/users.service';
 import { MatchesService } from '../matches/matches.service';
 import { VideoCall } from './video-call.entity';
+import { WebPushService } from '../push-notifications/web-push.service';
 import { DirectCallsService, UPGRADE_REQUIRED } from '../direct-calls/direct-calls.service';
 
 /** Grace period before a direct call is ended because a participant went offline. */
@@ -60,7 +61,27 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     private readonly matchesService: MatchesService,
     private readonly jwtService: JwtService,
     private readonly directCalls: DirectCallsService,
+    private readonly webPush: WebPushService,
   ) {}
+
+  /**
+   * Browser push so a call rings even when Reelaxy isn't open. Push payloads are
+   * small (~4 KB), so a base64 photo is never sent — only an https photo URL.
+   */
+  private async pushCall(call: VideoCall, kind: 'call' | 'missed_call') {
+    try {
+      const caller = await this.videoCallsService.participant(call.callerId);
+      const name = caller?.name || 'Someone';
+      const icon = caller?.photo && /^https:\/\//.test(caller.photo) ? caller.photo : null;
+      const video = call.callType === 'video';
+      await this.webPush.sendToUser(call.receiverId, kind === 'call'
+        ? { type: 'call', title: `${name} is calling`, body: `Incoming ${video ? 'video' : 'audio'} call on Reelaxy`, url: '/user/messages', tag: `call-${call.id}`, icon, callId: call.id }
+        : { type: 'missed_call', title: `Missed ${video ? 'video' : 'audio'} call`, body: `${name} tried to call you`, url: '/user/calls', tag: `call-${call.id}`, icon, callId: call.id },
+        kind === 'call' ? RING_SECONDS : 24 * 3600);
+    } catch {
+      // Alerts are best effort; the call itself must never fail because of them.
+    }
+  }
 
   private clearCallTimers(callId: string) {
     this.clearRingTimer(callId);
@@ -79,6 +100,7 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
       const call = await this.videoCallsService.findById(callId);
       if (!call || (call.status !== 'active' && call.status !== 'ringing')) return;
       const endedCall = await this.videoCallsService.finish(call.id, call.callerId, call.status === 'ringing' ? 'missed' : 'ended');
+      if (call.status === 'ringing') void this.pushCall(endedCall, 'missed_call');
       if (endedCall.mode === 'direct') {
         await this.directCalls.setEndReason(endedCall.id, reason);
         endedCall.endReason = reason;
@@ -150,6 +172,9 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     const online = this.isUserOnline(call.receiverId);
     if (online) this.emitToUser(call.receiverId, 'incomingVideoCall', payload);
     else await this.videoCallsService.markReceiverOffline(call.id);
+    // Always push too: the tab may be closed or in the background. The service
+    // worker skips the notification when a Reelaxy tab is visible.
+    void this.pushCall(call, 'call');
     this.ringTimers.set(call.id, setTimeout(() => {
       this.ringTimers.delete(call.id);
       void this.endCallBySystem(call.id, 'no_answer');
@@ -638,7 +663,10 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
 
     try {
       this.clearCallTimers(data.callId);
+      const before = await this.videoCallsService.findById(data.callId);
       const call = await this.videoCallsService.finish(data.callId, userId, data.status || 'ended');
+      // Caller hung up before an answer: turn the ringing alert into "missed".
+      if (before?.status === 'ringing' && userId === before.callerId) void this.pushCall(call, 'missed_call');
       if (call.mode !== 'direct') {
         const callMessage = await this.messagesService.upsertCallLog(call);
         this.emitToUser(call.callerId, 'messageUpdated', callMessage);

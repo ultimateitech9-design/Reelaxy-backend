@@ -16,6 +16,12 @@ export class VideoCallsController {
     return this.videoCallsService.history(req.user.userId, safeFilter, before);
   }
 
+  /** POST /video-calls/history/delete { ids: string[] } or { all: true } — only from my own history. */
+  @Post('history/delete')
+  deleteHistory(@Request() req, @Body() body: { ids?: string[]; all?: boolean }) {
+    return this.videoCallsService.hideHistory(req.user.userId, body || {});
+  }
+
   /** Missed calls not seen yet: drives the Calls dot and the bell. */
   @Get('missed')
   missed(@Request() req) {

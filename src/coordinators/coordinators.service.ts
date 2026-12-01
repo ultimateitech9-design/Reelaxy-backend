@@ -45,7 +45,11 @@ export class CoordinatorsService {
     if (!coordinator) throw new NotFoundException('Coordinator not found.');
     const tx = () => this.db.getRepository(CoinTransaction).createQueryBuilder('tx').where("tx.type = 'call' AND tx.coordinatorId = :coordinatorId", { coordinatorId });
     const monthStart = monthStartIndia();
-    const [month, allTime, byUser, recent] = await Promise.all([
+    const currentMonthParts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit' }).formatToParts(new Date());
+    const currentYear = Number(currentMonthParts.find((part) => part.type === 'year')?.value);
+    const currentMonth = Number(currentMonthParts.find((part) => part.type === 'month')?.value);
+    const sixMonthsAgo = new Date(Date.UTC(currentYear, currentMonth - 6, 1) - 330 * 60_000);
+    const [month, allTime, byUser, recent, monthly] = await Promise.all([
       tx().andWhere('tx.createdAt >= :monthStart', { monthStart }).select('COALESCE(SUM(tx.coordinatorCoins), 0)', 'coins').getRawOne(),
       tx().select('COALESCE(SUM(tx.coordinatorCoins), 0)', 'coins').addSelect('COUNT(*)', 'minutes').getRawOne(),
       tx().leftJoin(User, 'user', 'user.id = tx.receiverId')
@@ -56,12 +60,24 @@ export class CoordinatorsService {
       tx().leftJoin(User, 'user', 'user.id = tx.receiverId')
         .select(['tx.id AS id', 'tx.createdAt AS createdAt', 'tx.coordinatorCoins AS coins', 'tx.label AS label', 'user.name AS name'])
         .orderBy('tx.createdAt', 'DESC').limit(20).getRawMany(),
+      tx().andWhere('tx.createdAt >= :sixMonthsAgo', { sixMonthsAgo })
+        .select("DATE_FORMAT(tx.createdAt, '%Y-%m')", 'month')
+        .addSelect('COALESCE(SUM(tx.coordinatorCoins), 0)', 'coins')
+        .groupBy('month').orderBy('month', 'ASC').getRawMany(),
     ]);
+    const monthKeys = Array.from({ length: 6 }, (_, index) => {
+      const monthIndex = currentYear * 12 + currentMonth - 1 - (5 - index);
+      const year = Math.floor(monthIndex / 12);
+      const month = monthIndex % 12 + 1;
+      return `${year}-${String(month).padStart(2, '0')}`;
+    });
+    const monthlyCoins = new Map<string, number>((monthly as Array<{ month: string; coins: string | number }>).map((row) => [row.month, Number(row.coins) || 0]));
     return {
       balance: coordinator.earnedCoinBalance,
       thisMonth: Number(month?.coins) || 0,
       allTime: Number(allTime?.coins) || 0,
       paidMinutes: Number(allTime?.minutes) || 0,
+      monthly: monthKeys.map((month) => ({ month, coins: monthlyCoins.get(month) || 0 })),
       byUser: byUser.map((row) => ({ userId: row.userId, name: row.name, coins: Number(row.coins) || 0, minutes: Number(row.minutes) || 0 })),
       recent: recent.map((row) => ({ id: row.id, createdAt: row.createdAt, coins: Number(row.coins) || 0, label: row.label, name: row.name })),
     };
@@ -152,7 +168,10 @@ export class CoordinatorsService {
   async listUsers(coordinatorId: string, query: CoordinatorUsersQueryDto) {
     const builder = this.users.createQueryBuilder('user').select(['user.id', 'user.name', 'user.email', 'user.phone', 'user.birthDate', 'user.gender', 'user.city', 'user.profession', 'user.bio', 'user.status', 'user.createdAt', 'user.onboardingCompleted', 'user.coordinatorEmailChangedAt']).where('user.createdByCoordinatorId = :coordinatorId', { coordinatorId }).andWhere('user.role = :role', { role: 'user' });
     if (query.search.trim()) builder.andWhere('(user.name LIKE :search OR user.email LIKE :search OR user.city LIKE :search)', { search: `%${query.search.trim()}%` });
-    const [users, total] = await builder.orderBy('user.createdAt', 'DESC').skip((query.page - 1) * query.limit).take(query.limit).getManyAndCount();
+    if (query.status !== 'all') builder.andWhere('user.status = :status', { status: query.status });
+    if (query.onboarding !== 'all') builder.andWhere('user.onboardingCompleted = :onboardingCompleted', { onboardingCompleted: query.onboarding === 'complete' });
+    const sort = query.sort === 'oldest' ? ['user.createdAt', 'ASC'] : query.sort === 'name' ? ['user.name', 'ASC'] : ['user.createdAt', 'DESC'];
+    const [users, total] = await builder.orderBy(sort[0], sort[1] as 'ASC' | 'DESC').skip((query.page - 1) * query.limit).take(query.limit).getManyAndCount();
     const totalAccounts = await this.users.countBy({ createdByCoordinatorId: coordinatorId, role: 'user' });
     const activeAccounts = await this.users.countBy({ createdByCoordinatorId: coordinatorId, status: 'active', role: 'user' });
     return { users, total, totalAccounts, activeAccounts, page: query.page, pages: Math.max(1, Math.ceil(total / query.limit)) };

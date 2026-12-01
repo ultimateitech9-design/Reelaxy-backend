@@ -169,7 +169,7 @@ export class MatchesService {
 
   async findForFilter(
     userId: string,
-    filter?: 'active' | 'sent' | 'received' | 'blocked' | 'messages',
+    filter?: 'active' | 'sent' | 'received' | 'liked_me' | 'blocked' | 'messages',
     limit = 12,
     offset = 0,
   ): Promise<any[]> {
@@ -191,6 +191,12 @@ export class MatchesService {
       query.andWhere('match.status = :status AND match.senderId = :userId', { status: MatchStatus.PENDING, userId });
     } else if (filter === 'received') {
       query.andWhere('match.status = :status AND match.receiverId = :userId', { status: MatchStatus.PENDING, userId });
+    } else if (filter === 'liked_me') {
+      // Everyone who liked me: pending likes to me, plus mutual likes (either side liked first).
+      query.andWhere(
+        '((match.status = :pending AND match.receiverId = :userId) OR (match.status = :matched AND (match.senderId = :userId OR match.receiverId = :userId)))',
+        { pending: MatchStatus.PENDING, matched: MatchStatus.MATCHED, userId },
+      );
     } else if (filter === 'blocked') {
       query.andWhere(
         "(match.status = :status OR match.blockScope IN ('calls', 'messages')) AND (match.blockedByUserId = :userId OR (match.blockedByUserId IS NULL AND match.senderId = :userId))",
@@ -211,30 +217,8 @@ export class MatchesService {
       .skip(Math.max(offset, 0))
       .getMany();
     const enriched = await this.enrichMatches(matches, userId);
-    if (filter !== 'received') return enriched;
-    const { user, limits } = await this.planUsage.get(userId);
-    if (activePlan(user) !== 'free' || isWoman(user)) return enriched;
-
-    // Free members can still see and accept incoming likes until their two
-    // active-match allowance is actually used.  Previously every received
-    // like was blurred for a free member, which made the two included matches
-    // impossible to create. Once both slots are occupied, keep later likes
-    // visible in the count but lock their profile/action until an upgrade (or
-    // an active match is removed).
-    const activeMatchCount = await this.matchesRepository.count({
-      where: [
-        { senderId: userId, status: MatchStatus.MATCHED },
-        { receiverId: userId, status: MatchStatus.MATCHED },
-      ],
-    });
-    if (activeMatchCount < limits.matches) return enriched;
-
-    return enriched.map((match) => ({
-      ...match,
-      sender: match.senderId === userId ? match.sender : { id: null, name: 'Someone', photos: [], avatarUrl: null },
-      receiver: match.receiverId === userId ? match.receiver : { id: null, name: 'Someone', photos: [], avatarUrl: null },
-      locked: true,
-    }));
+    // Reelaxy has no paid plans: who liked you is always visible.
+    return enriched;
   }
 
   async getSummary(userId: string) {

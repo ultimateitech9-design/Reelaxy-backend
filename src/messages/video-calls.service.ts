@@ -103,7 +103,7 @@ export class VideoCallsService implements OnApplicationBootstrap {
   async history(userId: string, filter: CallHistoryFilter = 'all', before?: string, limit = 30) {
     const ringingCutoff = new Date(Date.now() - 2 * 60 * 1000);
     const query = this.callRepo.createQueryBuilder('call')
-      .where('(call.callerId = :userId OR call.receiverId = :userId)', { userId })
+      .where('((call.callerId = :userId AND call.hiddenForCaller = 0) OR (call.receiverId = :userId AND call.hiddenForReceiver = 0))', { userId })
       .orderBy('call.createdAt', 'DESC')
       .take(limit + 1);
     if (filter === 'outgoing') query.andWhere('call.callerId = :userId', { userId });
@@ -201,6 +201,27 @@ export class VideoCallsService implements OnApplicationBootstrap {
   }
 
   /** Missed calls since the user last opened the Calls page (at most the last 7 days). */
+  /**
+   * Delete calls from this person's own history (selected ids, or everything).
+   * Ongoing or still-ringing calls are kept. The other person's history is untouched.
+   */
+  async hideHistory(userId: string, input: { ids?: unknown; all?: unknown }) {
+    const all = input?.all === true;
+    const ids = Array.isArray(input?.ids) ? [...new Set(input.ids.map(String).filter((id) => /^[0-9a-f-]{36}$/i.test(id)))].slice(0, 500) : [];
+    if (!all && !ids.length) return { deleted: 0 };
+    let deleted = 0;
+    for (const side of ['caller', 'receiver'] as const) {
+      const query = this.callRepo.createQueryBuilder().update(VideoCall)
+        .set(side === 'caller' ? { hiddenForCaller: true } : { hiddenForReceiver: true })
+        .where(`${side === 'caller' ? 'callerId' : 'receiverId'} = :userId`, { userId })
+        .andWhere("status NOT IN ('active', 'ringing')");
+      if (!all) query.andWhere('id IN (:...ids)', { ids });
+      const result = await query.execute();
+      deleted += result.affected || 0;
+    }
+    return { deleted };
+  }
+
   async unseenMissed(userId: string) {
     const user = await this.userRepo.findOne({ where: { id: userId }, select: { id: true, callsSeenAt: true } });
     const weekAgo = new Date(Date.now() - 7 * 86_400_000);
@@ -208,6 +229,7 @@ export class VideoCallsService implements OnApplicationBootstrap {
     const ringingCutoff = new Date(Date.now() - 2 * 60 * 1000);
     const calls = await this.callRepo.createQueryBuilder('call')
       .where('call.receiverId = :userId', { userId })
+      .andWhere('call.hiddenForReceiver = 0')
       .andWhere('call.startedAt IS NULL')
       .andWhere("call.status <> 'rejected'")
       .andWhere("(call.status <> 'ringing' OR call.createdAt < :ringingCutoff)", { ringingCutoff })

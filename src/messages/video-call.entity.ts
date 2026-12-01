@@ -78,6 +78,13 @@ export class VideoCall {
   @Column({ nullable: true, type: 'timestamp' })
   endedAt: Date | null;
 
+  /** Deleted from the caller's / receiver's own call history (the other person keeps it). */
+  @Column({ type: 'boolean', default: false })
+  hiddenForCaller: boolean;
+
+  @Column({ type: 'boolean', default: false })
+  hiddenForReceiver: boolean;
+
   @CreateDateColumn()
   createdAt: Date;
 

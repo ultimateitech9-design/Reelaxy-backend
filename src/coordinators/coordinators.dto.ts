@@ -37,6 +37,9 @@ export class CoordinatorUsersQueryDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) page = 1;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(50) limit = 12;
   @IsOptional() @IsString() @MaxLength(150) search = '';
+  @IsOptional() @IsIn(['all', 'active', 'deactivated', 'suspended', 'banned', 'pending_verification']) status: string = 'all';
+  @IsOptional() @IsIn(['all', 'complete', 'pending']) onboarding: string = 'all';
+  @IsOptional() @IsIn(['newest', 'oldest', 'name']) sort: string = 'newest';
 }
 
 export class CoordinatorPhotoDto {

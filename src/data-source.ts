@@ -1,3 +1,4 @@
+import { WebPushSubscription } from './push-notifications/web-push-subscription.entity';
 import { LocationCity, LocationImportJob, LocationLocality, LocationState } from './locations/location.entity';
 import { BlogPostStat } from './blog/blog-stat.entity';
 import { BlogPostLike } from './blog/blog-like.entity';
@@ -66,6 +67,7 @@ export default new DataSource({
     LocationCity,
     LocationLocality,
     LocationImportJob,
+    WebPushSubscription,
   ],
   migrations: [__dirname + '/migrations/*{.ts,.js}'],
   synchronize: false,
