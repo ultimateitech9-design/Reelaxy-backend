@@ -100,6 +100,8 @@ export class UsersService {
       height: user.height,
       city: user.city,
       bio: user.bio,
+      zodiac: user.zodiac,
+      relationshipGoal: user.relationshipGoal,
       interests: user.interests || [],
       spokenLanguages: user.spokenLanguages || [],
       personality: user.personalityWords || [],
@@ -158,7 +160,10 @@ export class UsersService {
     if (sanitizedData.onboardingCompleted) {
       const photos = sanitizedData.photos ?? existingUser.photos ?? [];
 
-      if (!photos.length) {
+      // Photos are optional for men; women need at least one.
+      const gender = String(sanitizedData.gender ?? existingUser.gender ?? '').trim().toLowerCase();
+      const isWoman = ['female', 'woman', 'women', 'girl', 'f'].includes(gender);
+      if (!photos.length && isWoman) {
         throw new BadRequestException('Add at least one profile photo before completing onboarding.');
       }
       // Video KYC is optional during onboarding. Successful KYC separately sets

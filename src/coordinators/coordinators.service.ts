@@ -14,7 +14,7 @@ import { UserActivityService } from '../users/user-activity.service';
 import { AuditLog } from '../platform/audit-log.entity';
 import { VideoCall } from '../messages/video-call.entity';
 import { CoinTransaction } from '../users/coin-transaction.entity';
-import { monthStartIndia } from '../plans/plan-entitlements';
+import { entitlementsFor, monthStartIndia } from '../plans/plan-entitlements';
 import { MessagesGateway } from '../messages/messages.gateway';
 
 @Injectable()
@@ -359,22 +359,65 @@ export class CoordinatorsService {
     return { ...await this.userDetails(coordinatorId, id), message: 'Profile photo saved successfully.' };
   }
 
+  /** Coordinator gallery editing for their own users: add, replace, delete or make a photo the main (hero) one. */
+  async editPhotos(coordinatorId: string, id: string, action: 'add' | 'replace' | 'delete' | 'main', index: number, photo?: string) {
+    let message = '';
+    await this.db.transaction(async manager => {
+      const repo = manager.getRepository(User);
+      const user = await repo.findOne({ where: { id, createdByCoordinatorId: coordinatorId, role: 'user' }, lock: { mode: 'pessimistic_write' } });
+      if (!user) throw new NotFoundException('User not found in your workspace.');
+      const photos = [...(user.photos || [])];
+      const max = entitlementsFor(user).profilePhotos;
+      const validIndex = Number.isInteger(index) && index >= 0 && index < photos.length;
+      if (action !== 'add' && !validIndex) throw new BadRequestException('That photo no longer exists. Refresh and try again.');
+      if ((action === 'add' || action === 'replace') && !photo) throw new BadRequestException('Choose a photo to upload.');
+      if (action === 'add') {
+        if (photos.length >= max) throw new BadRequestException(`A profile can have at most ${max} photos. Delete one first.`);
+        if (photos.includes(photo!)) throw new BadRequestException('This photo is already in the profile.');
+        photos.push(photo!);
+        message = 'Photo added.';
+      } else if (action === 'replace') {
+        photos[index] = photo!;
+        message = 'Photo replaced.';
+      } else if (action === 'delete') {
+        photos.splice(index, 1);
+        message = 'Photo deleted.';
+      } else {
+        const [chosen] = photos.splice(index, 1);
+        photos.unshift(chosen);
+        message = 'Main photo updated.';
+      }
+      if (!user.onboardingCompleted && photos.length) user.photosVisibleToNonMatches = true;
+      user.photos = photos;
+      // Face verification belongs to the old photo set.
+      if (action !== 'main') {
+        user.isVerified = false;
+        user.kycMatched = false;
+        user.kycLivePhoto = null;
+        user.kycMatchScore = null;
+        user.kycVerifiedAt = null;
+      }
+      await repo.save(user);
+    });
+    return { ...await this.userDetails(coordinatorId, id), message };
+  }
+
   async userActivity(coordinatorId: string, id: string, page: number) {
     if (!await this.users.existsBy({ id, createdByCoordinatorId: coordinatorId, role: 'user' })) throw new NotFoundException('User not found in your workspace.');
     return this.activity.get(id, page);
   }
 
-  async moderateUser(coordinatorId: string, id: string, action: 'ban' | 'delete') {
+  /** Coordinators can only ban their users; deleting accounts is not allowed. */
+  async moderateUser(coordinatorId: string, id: string, action: 'ban') {
     await this.db.transaction(async manager => {
       const repo = manager.getRepository(User);
       const user = await repo.findOne({ where: { id, createdByCoordinatorId: coordinatorId, role: 'user' }, lock: { mode: 'pessimistic_write' } });
       if (!user) throw new NotFoundException('User not found in your workspace.');
       await manager.save(AuditLog, manager.create(AuditLog, {
-        user: user.name, userId: user.id, activity: `Coordinator ${coordinatorId} ${action === 'ban' ? 'banned' : 'deleted'} user ${id}`,
-        action: action === 'ban' ? 'Ban' : 'Delete', module: 'Coordinator Users', role: 'coordinator',
+        user: user.name, userId: user.id, activity: `Coordinator ${coordinatorId} ${action === 'ban' ? 'banned' : action} user ${id}`,
+        action: 'Ban', module: 'Coordinator Users', role: 'coordinator',
       }));
-      if (action === 'delete') await repo.remove(user);
-      else {
+      {
         await repo.update(id, { status: 'banned', isOnline: false });
         await manager.createQueryBuilder().update(VideoCall).set({
           status: () => "CASE WHEN status = 'active' THEN 'ended' ELSE 'missed' END",
@@ -383,6 +426,6 @@ export class CoordinatorsService {
       }
     });
     this.gateway.disconnectUser(id);
-    return { success: true, message: action === 'ban' ? 'User has been banned.' : 'User has been permanently deleted.' };
+    return { success: true, message: 'User has been banned.' };
   }
 }

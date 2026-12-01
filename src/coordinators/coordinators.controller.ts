@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { PayoutInput, PayoutsService, WithdrawalRequest } from '../payouts/payouts.service';
 import { CoordinatorGuard } from './coordinator.guard';
 import { CoordinatorBulkUsersDto, CoordinatorEmailDto, CoordinatorLoginDto, CoordinatorPhotoDto, CoordinatorRegisterDto, CoordinatorResetDto, CoordinatorUsersQueryDto } from './coordinators.dto';
@@ -29,7 +29,11 @@ export class CoordinatorsController {
   @Get('users/:id/revenue') @UseGuards(CoordinatorGuard) userRevenue(@Req() req: any, @Param('id', ParseUUIDPipe) id: string, @Query('page') page?: string) { return this.service.userRevenue(req.coordinator.id, id, Number(page || 1)); }
   @Post('users/:id/unlink') @UseGuards(CoordinatorGuard) unlink(@Req() req: any, @Param('id', ParseUUIDPipe) id: string) { return this.service.unlinkUser(req.coordinator.id, id); }
   @Post('users/:id/ban') @UseGuards(CoordinatorGuard) ban(@Req() req: any, @Param('id', ParseUUIDPipe) id: string) { return this.service.moderateUser(req.coordinator.id, id, 'ban'); }
-  @Post('users/:id/delete') @UseGuards(CoordinatorGuard) delete(@Req() req: any, @Param('id', ParseUUIDPipe) id: string) { return this.service.moderateUser(req.coordinator.id, id, 'delete'); }
+  // Coordinators cannot delete user accounts (only super admin can).
   @Post('users/:id/photo') @UseGuards(CoordinatorGuard) updatePhoto(@Req() req: any, @Param('id', ParseUUIDPipe) id: string, @Body() body: CoordinatorPhotoDto) { this.service.throttle(`photo:${req.coordinator.id}`, 30); return this.service.updatePhoto(req.coordinator.id, id, body.photo); }
+  @Post('users/:id/photos') @UseGuards(CoordinatorGuard) addPhoto(@Req() req: any, @Param('id', ParseUUIDPipe) id: string, @Body() body: CoordinatorPhotoDto) { this.service.throttle(`photo:${req.coordinator.id}`, 30); return this.service.editPhotos(req.coordinator.id, id, 'add', -1, body.photo); }
+  @Post('users/:id/photos/:index/replace') @UseGuards(CoordinatorGuard) replacePhoto(@Req() req: any, @Param('id', ParseUUIDPipe) id: string, @Param('index', ParseIntPipe) index: number, @Body() body: CoordinatorPhotoDto) { this.service.throttle(`photo:${req.coordinator.id}`, 30); return this.service.editPhotos(req.coordinator.id, id, 'replace', index, body.photo); }
+  @Post('users/:id/photos/:index/delete') @UseGuards(CoordinatorGuard) deletePhoto(@Req() req: any, @Param('id', ParseUUIDPipe) id: string, @Param('index', ParseIntPipe) index: number) { return this.service.editPhotos(req.coordinator.id, id, 'delete', index); }
+  @Post('users/:id/photos/:index/main') @UseGuards(CoordinatorGuard) mainPhoto(@Req() req: any, @Param('id', ParseUUIDPipe) id: string, @Param('index', ParseIntPipe) index: number) { return this.service.editPhotos(req.coordinator.id, id, 'main', index); }
   @Post('users/bulk') @UseGuards(CoordinatorGuard) createUsers(@Req() req: any, @Body() body: CoordinatorBulkUsersDto) { this.service.throttle(`create:${req.coordinator.id}`, 15); return this.service.createUsers(req.coordinator.id, body); }
 }
