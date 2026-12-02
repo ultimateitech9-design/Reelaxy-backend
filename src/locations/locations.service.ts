@@ -193,18 +193,34 @@ export class LocationsService {
 
   /** State and city URLs use separate sitemap files. Localities come later. */
   async sitemapInfo(kind: string) {
-    if (kind !== 'states' && kind !== 'cities') throw new BadRequestException('Unknown sitemap kind.');
+    if (kind !== 'states' && kind !== 'cities' && kind !== 'localities') throw new BadRequestException('Unknown sitemap kind.');
     const [{ n }] = kind === 'states'
       ? await this.dataSource.query('SELECT COUNT(*) AS n FROM location_states WHERE isActive = 1')
-      : await this.dataSource.query('SELECT COUNT(*) AS n FROM location_cities c JOIN location_states s ON s.id = c.stateId AND s.isActive = 1 WHERE c.isActive = 1');
+      : kind === 'cities'
+        ? await this.dataSource.query('SELECT COUNT(*) AS n FROM location_cities c JOIN location_states s ON s.id = c.stateId AND s.isActive = 1 WHERE c.isActive = 1')
+        // Same base as sitemapPage (active localities by id), so the chunk count always covers every row.
+        : await this.dataSource.query('SELECT COUNT(*) AS n FROM location_localities WHERE isActive = 1');
     const total = Number(n);
     return { total, pageSize: SITEMAP_PAGE, pages: Math.max(1, Math.ceil(total / SITEMAP_PAGE)) };
   }
 
   async sitemapPage(kind: string, rawPage: number) {
-    if (kind !== 'states' && kind !== 'cities') throw new BadRequestException('Unknown sitemap kind.');
+    if (kind !== 'states' && kind !== 'cities' && kind !== 'localities') throw new BadRequestException('Unknown sitemap kind.');
     const page = Math.max(0, Math.floor(rawPage) || 0);
     const offset = page * SITEMAP_PAGE;
+    if (kind === 'localities') {
+      // ~5.5 lakh rows: page over primary-key ids first (index-only), then join only that page.
+      const rows = await this.dataSource.query(
+        `SELECT l.slug, c.slug AS citySlug, s.slug AS stateSlug, l.updatedAt
+         FROM (SELECT id FROM location_localities WHERE isActive = 1 ORDER BY id LIMIT ? OFFSET ?) page
+         JOIN location_localities l ON l.id = page.id
+         JOIN location_cities c ON c.id = l.cityId AND c.isActive = 1
+         JOIN location_states s ON s.id = l.stateId AND s.isActive = 1
+         ORDER BY l.id`, [SITEMAP_PAGE, offset]);
+      return {
+        urls: (rows as any[]).map((row) => ({ path: `/video-chat/${row.stateSlug}/${row.citySlug}/${row.slug}`, updatedAt: row.updatedAt })),
+      };
+    }
     const rows = kind === 'states'
       ? await this.dataSource.query('SELECT slug, updatedAt FROM location_states WHERE isActive = 1 ORDER BY id LIMIT ? OFFSET ?', [SITEMAP_PAGE, offset])
       : await this.dataSource.query(
