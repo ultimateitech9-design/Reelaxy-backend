@@ -395,7 +395,10 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     // Emit back to sender (optional, can be optimistic on client)
     this.server.to(client.id).emit('receiveMessage', messageForSender);
 
-    return { event: 'messageSent', data: messageForSender };
+    // Keep the existing event and acknowledge the request separately. Nest treats
+    // an { event, data } return as an emit, leaving socket callbacks unanswered.
+    client.emit('messageSent', messageForSender);
+    return { data: messageForSender };
   }
 
   @SubscribeMessage('editMessage')
