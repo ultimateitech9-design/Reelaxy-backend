@@ -17,7 +17,7 @@ export class RegisterDto {
 
   @IsOptional()
   @IsString()
-  @IsIn(['male', 'female', 'non-binary', 'prefer-not'])
+  @IsIn(['male', 'female', 'non-binary'])
   gender?: string;
 
   @IsOptional()
