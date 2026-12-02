@@ -73,6 +73,7 @@ export class VideoCallsService implements OnApplicationBootstrap {
     if (!validReceiver || receiverId === callerId) {
       throw new ForbiddenException('Invalid receiver for this call.');
     }
+    await this.assertIncomingCallsAllowed(receiverId);
 
     // Plan calls: a monthly number per type, each cut after a few seconds
     // (isFreeTrial marks a time-limited call). Only answered calls count.
@@ -256,6 +257,8 @@ export class VideoCallsService implements OnApplicationBootstrap {
   }
 
   async findIncoming(userId: string): Promise<(VideoCall & { callerProfile: CallParticipant | null }) | null> {
+    const receiver = await this.userRepo.findOne({ where: { id: userId }, select: ['id', 'allowDirectCalls'] });
+    if (!receiver?.allowDirectCalls) return null;
     const recentThreshold = new Date(Date.now() - 2 * 60 * 1000);
     const call = await this.callRepo.findOne({
       where: { receiverId: userId, status: 'ringing', ringsReceiver: true, createdAt: MoreThan(recentThreshold) },
@@ -266,13 +269,27 @@ export class VideoCallsService implements OnApplicationBootstrap {
   }
 
   async accept(callId: string, userId: string): Promise<VideoCall> {
-    const call = await this.callRepo.findOne({ where: { id: callId } });
-    if (!call) throw new NotFoundException('Call not found.');
-    if (call.receiverId !== userId) throw new ForbiddenException('Only the receiver can accept this call.');
-    if (call.status !== 'ringing') throw new ForbiddenException('This call has already ended.');
-    call.status = 'active';
-    call.startedAt = new Date();
-    return this.callRepo.save(call);
+    return this.callRepo.manager.transaction(async manager => {
+      const receiver = await manager.getRepository(User).findOne({ where: { id: userId }, select: ['id', 'allowDirectCalls'], lock: { mode: 'pessimistic_write' } });
+      if (!receiver?.allowDirectCalls) throw new ForbiddenException('This user has turned off incoming calls.');
+      const repository = manager.getRepository(VideoCall);
+      const call = await repository.findOne({ where: { id: callId }, lock: { mode: 'pessimistic_write' } });
+      if (!call) throw new NotFoundException('Call not found.');
+      if (call.receiverId !== userId) throw new ForbiddenException('Only the receiver can accept this call.');
+      if (call.status !== 'ringing') throw new ForbiddenException('This call has already ended.');
+      call.status = 'active';
+      call.startedAt = new Date();
+      return repository.save(call);
+    });
+  }
+
+  private async assertIncomingCallsAllowed(userId: string) {
+    const user = await this.userRepo.findOne({ where: { id: userId, status: 'active' }, select: ['id', 'allowDirectCalls'] });
+    if (!user?.allowDirectCalls) throw new ForbiddenException('This user has turned off incoming calls.');
+  }
+
+  ringingCallsFor(receiverId: string) {
+    return this.callRepo.find({ where: { receiverId, status: 'ringing' } });
   }
 
   /** Seconds a plan call to a match may last; null when unlimited. */

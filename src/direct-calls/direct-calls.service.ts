@@ -11,6 +11,7 @@ import { PlatformSetting } from '../platform/platform-setting.entity';
 import { VideoCall, VideoCallType } from '../messages/video-call.entity';
 import { dayStart, monthStartIndia } from '../plans/plan-entitlements';
 import { Contact } from '../support/contact.entity';
+import { EventEmitter } from 'node:events';
 
 /** Super-admin editable rules for paid direct calls (platform_settings 'direct_calls'). */
 export type DirectCallSettings = {
@@ -76,6 +77,7 @@ function wholeNumber(value: unknown, min: number, max: number, field: string): n
 
 @Injectable()
 export class DirectCallsService {
+  readonly callPreferenceEvents = new EventEmitter();
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     @InjectRepository(PlatformSetting) private readonly settingRepo: Repository<PlatformSetting>,
@@ -248,8 +250,20 @@ export class DirectCallsService {
   }
 
   async setAllowDirectCalls(userId: string, allow: boolean) {
-    await this.userRepo.update(userId, { allowDirectCalls: Boolean(allow) });
-    return { allowDirectCalls: Boolean(allow) };
+    if (typeof allow !== 'boolean') throw new BadRequestException('allowDirectCalls must be true or false.');
+    const updated = await this.userRepo.update(userId, { allowDirectCalls: allow });
+    if (!updated.affected) throw new NotFoundException('User not found.');
+    await Promise.all(this.callPreferenceEvents.listeners('changed').map(listener => listener(userId, allow)));
+    return { allowDirectCalls: allow };
+  }
+
+  /** Serialize delivery against toggling the receiver's preference off. */
+  async whileIncomingCallsAllowed<T>(userId: string, deliver: () => Promise<T>): Promise<T> {
+    return this.dataSource.transaction(async manager => {
+      const user = await manager.getRepository(User).findOne({ where: { id: userId, status: 'active', role: 'user' }, select: ['id', 'allowDirectCalls'], lock: { mode: 'pessimistic_write' } });
+      if (!user?.allowDirectCalls) throw new ForbiddenException('This user has turned off incoming calls.');
+      return deliver();
+    });
   }
 
   // --- Starting a call ------------------------------------------------------
@@ -280,8 +294,8 @@ export class DirectCallsService {
       ],
     });
     if (callsBlocked(relation)) throw new ForbiddenException('You cannot call this user.');
-    if (!receiver.allowDirectCalls && relation?.status !== MatchStatus.MATCHED) {
-      throw new ForbiddenException('This user only accepts calls from their matches.');
+    if (!receiver.allowDirectCalls) {
+      throw new ForbiddenException('This user has turned off incoming calls.');
     }
 
     const callsToday = await this.callRepo.count({

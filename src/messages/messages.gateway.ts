@@ -36,12 +36,21 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
   private readonly visitorChanged = (ownerId: string) => {
     this.server?.to('user:' + ownerId).emit('profileVisitorsChanged');
   };
+  private readonly callPreferenceChanged = async (userId: string, allow: boolean) => {
+    if (!allow) {
+      const calls = await this.videoCallsService.ringingCallsFor(userId);
+      for (const call of calls) await this.endCallBySystem(call.id, 'calls_disabled');
+    }
+    this.emitToUser(userId, 'callPreferenceChanged', { allowDirectCalls: allow });
+  };
   onModuleInit() {
     this.usersService.profileVisitorEvents.on('changed', this.visitorChanged);
+    this.directCalls.callPreferenceEvents?.on('changed', this.callPreferenceChanged);
     void this.usersService.resetAllPresence();
   }
   onModuleDestroy() {
     this.usersService.profileVisitorEvents.off('changed', this.visitorChanged);
+    this.directCalls.callPreferenceEvents?.off('changed', this.callPreferenceChanged);
     for (const timer of this.disconnectTimers.values()) clearTimeout(timer);
   }
   @WebSocketServer()
@@ -103,8 +112,8 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     try {
       const call = await this.videoCallsService.findById(callId);
       if (!call || (call.status !== 'active' && call.status !== 'ringing')) return;
-      const endedCall = await this.videoCallsService.finish(call.id, call.callerId, call.status === 'ringing' ? 'missed' : 'ended');
-      if (call.status === 'ringing') void this.pushCall(endedCall, 'missed_call');
+      const endedCall = await this.videoCallsService.finish(call.id, call.callerId, call.status === 'ringing' ? (reason === 'calls_disabled' ? 'rejected' : 'missed') : 'ended');
+      if (call.status === 'ringing' && reason !== 'calls_disabled') void this.pushCall(endedCall, 'missed_call');
       if (endedCall.mode === 'direct') {
         await this.directCalls.setEndReason(endedCall.id, reason);
         endedCall.endReason = reason;
@@ -173,17 +182,25 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
    * calls end after RING_SECONDS.
    */
   private async ringReceiver(call: VideoCall, payload: Record<string, unknown>) {
-    const online = this.isUserOnline(call.receiverId);
-    if (online) this.emitToUser(call.receiverId, 'incomingVideoCall', payload);
-    else await this.videoCallsService.markReceiverOffline(call.id);
-    // Always push too: the tab may be closed or in the background. The service
-    // worker skips the notification when a Reelaxy tab is visible.
-    void this.pushCall(call, 'call');
-    this.ringTimers.set(call.id, setTimeout(() => {
-      this.ringTimers.delete(call.id);
-      void this.endCallBySystem(call.id, 'no_answer');
-    }, RING_SECONDS * 1000));
-    return online;
+    try {
+      return await this.directCalls.whileIncomingCallsAllowed(call.receiverId, async () => {
+        const current = await this.videoCallsService.findById(call.id);
+        if (current?.status !== 'ringing') return false;
+        const online = this.isUserOnline(call.receiverId);
+        if (online) this.emitToUser(call.receiverId, 'incomingVideoCall', payload);
+        else await this.videoCallsService.markReceiverOffline(call.id);
+        // Push is only sent while the receiver permits incoming calls.
+        void this.pushCall(call, 'call');
+        this.ringTimers.set(call.id, setTimeout(() => {
+          this.ringTimers.delete(call.id);
+          void this.endCallBySystem(call.id, 'no_answer');
+        }, RING_SECONDS * 1000));
+        return online;
+      });
+    } catch (error) {
+      await this.endCallBySystem(call.id, 'calls_disabled');
+      throw error;
+    }
   }
 
   /** The receiver came online while a call to them is still ringing: ring now. */
@@ -191,13 +208,18 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     try {
       const calls = await this.videoCallsService.pendingRingsFor(userId, RING_SECONDS);
       for (const call of calls) {
-        await this.videoCallsService.markRinging(call.id);
-        const [caller, receiver] = await Promise.all([
-          this.videoCallsService.participant(call.callerId),
-          this.videoCallsService.participant(call.receiverId),
-        ]);
-        this.emitToUser(userId, 'incomingVideoCall', { call, callerId: call.callerId, conversationId: call.conversationId, callType: call.callType, caller, receiver, mode: call.mode });
-        this.emitToUser(call.callerId, 'callRinging', { callId: call.id });
+        try {
+          await this.directCalls.whileIncomingCallsAllowed(userId, async () => {
+            if ((await this.videoCallsService.findById(call.id))?.status !== 'ringing') return;
+            await this.videoCallsService.markRinging(call.id);
+            const [caller, receiver] = await Promise.all([
+              this.videoCallsService.participant(call.callerId),
+              this.videoCallsService.participant(call.receiverId),
+            ]);
+            this.emitToUser(userId, 'incomingVideoCall', { call, callerId: call.callerId, conversationId: call.conversationId, callType: call.callType, caller, receiver, mode: call.mode });
+            this.emitToUser(call.callerId, 'callRinging', { callId: call.id });
+          });
+        } catch { await this.endCallBySystem(call.id, 'calls_disabled'); }
       }
     } catch {
       // The client also polls /video-calls/incoming.

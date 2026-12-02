@@ -15,7 +15,7 @@ export class DirectCallsController {
     return this.directCalls.summary(req.user.userId);
   }
 
-  /** "Only my matches can call me" privacy setting. */
+  /** Enable or disable all new incoming audio and video calls. */
   @Patch('preferences')
   preferences(@Request() req: any, @Body('allowDirectCalls') allowDirectCalls: boolean) {
     return this.directCalls.setAllowDirectCalls(req.user.userId, allowDirectCalls);
