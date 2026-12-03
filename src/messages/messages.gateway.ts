@@ -570,7 +570,8 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     const busy = await this.busyResponse(data.receiverId);
     if (busy) return busy;
     try {
-      const call = await this.videoCallsService.start(data.conversationId, callerId, data.receiverId, callType);
+      const { freeCallsEnabled } = await this.directCalls.settings();
+      const call = await this.videoCallsService.start(data.conversationId, callerId, data.receiverId, callType, freeCallsEnabled);
       const callMessage = await this.messagesService.upsertCallLog(call);
       this.emitToUser(call.callerId, 'receiveMessage', callMessage);
       this.emitToUser(call.receiverId, 'receiveMessage', callMessage);
@@ -631,9 +632,11 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
       return { event: 'videoCallStarted', data: callerPayload };
     } catch (error: any) {
       const message = error?.message || 'Could not start call';
-      return message === UPGRADE_REQUIRED
+      if (message !== UPGRADE_REQUIRED) return { error: message };
+      const { freeCallsEnabled } = await this.directCalls.settings().catch(() => ({ freeCallsEnabled: true }));
+      return freeCallsEnabled
         ? { error: 'Your free calls for this month are used up. Buy coins to keep calling.', code: UPGRADE_REQUIRED }
-        : { error: message };
+        : { error: 'You don\'t have enough coins for this call. Recharge your wallet to call.', code: UPGRADE_REQUIRED, reason: 'no_coins' };
     }
   }
 

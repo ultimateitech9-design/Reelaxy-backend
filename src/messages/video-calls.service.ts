@@ -67,7 +67,7 @@ export class VideoCallsService implements OnApplicationBootstrap {
     return match;
   }
 
-  async start(conversationId: string, callerId: string, receiverId: string, callType: VideoCallType = 'video'): Promise<VideoCall> {
+  async start(conversationId: string, callerId: string, receiverId: string, callType: VideoCallType = 'video', freeCallsEnabled = true): Promise<VideoCall> {
     const match = await this.assertMatchedConversation(conversationId, callerId);
     const validReceiver = receiverId === match.senderId || receiverId === match.receiverId;
     if (!validReceiver || receiverId === callerId) {
@@ -80,6 +80,8 @@ export class VideoCallsService implements OnApplicationBootstrap {
     const { limits } = await this.planUsage.get(callerId);
     const allowance = callType === 'video' ? limits.videoCallsPerMonth : limits.audioCallsPerMonth;
     if (limits.limitedCalls) {
+      // Free calls switched off by the super admin: go straight to a paid call.
+      if (!freeCallsEnabled) throw new ForbiddenException(PLAN_CALLS_USED);
       const used = await this.callRepo.count({
         where: { callerId, mode: 'match', callType, isFreeTrial: true, startedAt: Not(IsNull()), createdAt: MoreThanOrEqual(monthStartIndia()) },
       });

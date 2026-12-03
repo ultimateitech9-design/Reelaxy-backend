@@ -16,6 +16,8 @@ import { EventEmitter } from 'node:events';
 /** Super-admin editable rules for paid direct calls (platform_settings 'direct_calls'). */
 export type DirectCallSettings = {
   enabled: boolean;
+  /** Super-admin switch: when off, nobody gets free trial calls and every call needs coins. */
+  freeCallsEnabled: boolean;
   videoRatePerMinute: number;
   audioRatePerMinute: number;
   freeCallsPerMonth: number;
@@ -40,6 +42,7 @@ export type DirectCallSettings = {
 
 export const DEFAULT_DIRECT_CALL_SETTINGS: DirectCallSettings = {
   enabled: true,
+  freeCallsEnabled: true,
   videoRatePerMinute: 20,
   audioRatePerMinute: 10,
   freeCallsPerMonth: 7,
@@ -160,6 +163,7 @@ export class DirectCallsService {
     const current = await this.settings();
     const next: DirectCallSettings = {
       enabled: input.enabled === undefined ? current.enabled : Boolean(input.enabled),
+      freeCallsEnabled: input.freeCallsEnabled === undefined ? current.freeCallsEnabled : Boolean(input.freeCallsEnabled),
       videoRatePerMinute: wholeNumber(input.videoRatePerMinute ?? current.videoRatePerMinute, 1, 10000, 'Video rate'),
       audioRatePerMinute: wholeNumber(input.audioRatePerMinute ?? current.audioRatePerMinute, 1, 10000, 'Audio rate'),
       freeCallsPerMonth: wholeNumber(input.freeCallsPerMonth ?? current.freeCallsPerMonth, 0, 1000, 'Free calls per month'),
@@ -238,8 +242,9 @@ export class DirectCallsService {
       enabled: settings.enabled,
       videoRatePerMinute: settings.videoRatePerMinute,
       audioRatePerMinute: settings.audioRatePerMinute,
-      freeCallsPerMonth: settings.freeCallsPerMonth,
-      freeCallsRemaining: Math.max(0, settings.freeCallsPerMonth - used),
+      freeCallsEnabled: settings.freeCallsEnabled,
+      freeCallsPerMonth: settings.freeCallsEnabled ? settings.freeCallsPerMonth : 0,
+      freeCallsRemaining: settings.freeCallsEnabled ? Math.max(0, settings.freeCallsPerMonth - used) : 0,
       freeVideoSeconds: settings.freeVideoSeconds,
       freeAudioSeconds: settings.freeAudioSeconds,
       packs: settings.packs,
@@ -307,7 +312,7 @@ export class DirectCallsService {
 
     const ratePerMinute = this.rateFor(settings, callType);
     if (caller.coinBalance + caller.earnedCoinBalance >= ratePerMinute) return { isFreeTrial: false, ratePerMinute };
-    if ((await this.freeCallsUsed(callerId)) < settings.freeCallsPerMonth) return { isFreeTrial: true, ratePerMinute };
+    if (settings.freeCallsEnabled && (await this.freeCallsUsed(callerId)) < settings.freeCallsPerMonth) return { isFreeTrial: true, ratePerMinute };
     throw new ForbiddenException(UPGRADE_REQUIRED);
   }
 
