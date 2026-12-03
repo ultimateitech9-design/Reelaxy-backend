@@ -681,8 +681,24 @@ export class PlatformApiController {
         hobbies: user.hobbies || [],
         avatarUrl: user.avatarUrl,
         photos: user.photos || [],
+        kycMatched: user.kycMatched,
       } : necessary,
     };
+  }
+
+  @Patch('users/:id/remove-verification')
+  @Roles('super_admin')
+  async removeUserVerification(@Param('id') id: string, @Req() request: any) {
+    const user = await this.userRepo.findOne({ where: { id } });
+    if (!user) throw new NotFoundException('User not found.');
+    user.isVerified = false;
+    user.kycMatched = false;
+    user.kycLivePhoto = null;
+    user.kycMatchScore = null;
+    user.kycVerifiedAt = null;
+    await this.userRepo.save(user);
+    await this.audit('Users', 'Remove Verification', `Removed verification from ${user.email}`);
+    return { success: true, user: { id: user.id, isVerified: false, kycMatched: false } };
   }
 
   @Patch('users/:id')

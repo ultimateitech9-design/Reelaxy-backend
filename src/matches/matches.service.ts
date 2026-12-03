@@ -104,7 +104,8 @@ export class MatchesService {
         isLiked: match.senderId === userId ? match.senderLiked : match.receiverLiked,
         sender: this.serializeUser(match.sender, viewer),
         receiver: this.serializeUser(match.receiver, viewer),
-        lastMessage: summary?.lastMessage || 'No messages yet.',
+        lastMessage: summary?.lastMessage ?? null,
+        hasMessages: Boolean(summary),
         lastMessageTime: summary?.lastMessageTime || match.createdAt,
         unreadCount: Number(summary?.unreadCount || 0),
       };
@@ -187,10 +188,7 @@ export class MatchesService {
 
     if (filter === 'messages') {
       query
-        .andWhere(
-          '(match.status IN (:...messageStatuses) OR EXISTS (SELECT 1 FROM messages history WHERE history.conversationId = match.id))',
-          { messageStatuses: [MatchStatus.MATCHED, MatchStatus.BLOCKED] },
-        )
+        .andWhere('EXISTS (SELECT 1 FROM messages history WHERE history.conversationId = match.id)')
         .andWhere("COALESCE(match.hiddenFromChatForUserIds, '') NOT LIKE CONCAT('%', CHAR(34), :userId, CHAR(34), '%')");
     } else if (filter === 'active') {
       query
