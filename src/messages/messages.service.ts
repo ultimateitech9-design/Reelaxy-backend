@@ -46,6 +46,15 @@ export class MessagesService {
     return content.replace(/(?:\+?\d[\s().-]*){6,}\d/g, '###');
   }
 
+  private assertNoChatNumbers(content: string) {
+    // These payloads carry encoded media, gift prices and app metadata. Their
+    // numeric data is not text entered in the message composer.
+    const structured = ['__voice_message__:', '__photo_message__:', '__video_message__:', '__gift_message__:', '__gif_message__:', '__chat_theme__:', '[CONTROL:', CALL_LOG_PREFIX];
+    if (typeof content !== 'string' || (!structured.some(prefix => content.startsWith(prefix)) && /\p{N}/u.test(content))) {
+      throw new BadRequestException('Numbers are not allowed in chat messages.');
+    }
+  }
+
   private queueMessagePush(message: Message): void {
     void (async () => {
       const [sender, receiver] = await Promise.all([
@@ -206,6 +215,7 @@ export class MessagesService {
   }
 
   async create(conversationId: string, senderId: string, receiverId: string, content: string, replyToMessageId?: string): Promise<Message> {
+    this.assertNoChatNumbers(content);
     const match = await this.assertConversationAccess(conversationId, senderId);
     if (messagesBlocked(match)) throw new ForbiddenException('Messaging is blocked in this chat.');
     const validReceiver = receiverId === match.senderId || receiverId === match.receiverId;
@@ -368,6 +378,7 @@ export class MessagesService {
   }
 
   async update(id: string, userId: string, newContent: string): Promise<Message> {
+    this.assertNoChatNumbers(newContent);
     const msg = await this.assertMessageAccess(id, userId);
     if (msg.senderId !== userId) {
       throw new ForbiddenException('You can only edit your own messages.');

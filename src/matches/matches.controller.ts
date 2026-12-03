@@ -26,6 +26,11 @@ export class MatchesController {
     return this.matchesService.swipe(userId, receiverId, action);
   }
 
+  @Get('conversation/:id')
+  async getConversation(@Request() req, @Param('id') id: string) {
+    return this.matchesService.findConversation(req.user.userId, id);
+  }
+
   @Patch('unblock/:id')
   async unblockUser(@Request() req, @Param('id') id: string) {
     return this.matchesService.unblockMatch(id, req.user.userId);

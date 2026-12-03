@@ -66,6 +66,15 @@ async function run() {
     const saved = await api(sender, '/messages/' + conversation, 'POST', { receiverId: viewer, content: 'REST delivered now' });
     assert.equal((await delivery).id, saved.id);
     console.log('PASS: REST fallback delivered over socket in ' + Math.round(performance.now() - started) + 'ms locally.');
+    for (const content of ['Call me 123', 'Phone ९८७', 'Number ١٢٣', '１２３', '²']) {
+      const rejected = await fetch(origin + '/messages/' + conversation, { method: 'POST', headers: { Authorization: 'Bearer ' + token(sender), 'Content-Type': 'application/json' }, body: JSON.stringify({ receiverId: viewer, content }) });
+      assert.equal(rejected.status, 400);
+    }
+    const numericSend = await senderSocket.timeout(10000).emitWithAck('sendMessage', { conversationId: conversation, receiverId: viewer, content: 'Call 123' });
+    assert.match(numericSend.error, /Numbers are not allowed/);
+    const numericEdit = await senderSocket.timeout(10000).emitWithAck('editMessage', { messageId: saved.id, receiverId: viewer, content: 'Changed 456' });
+    assert.match(numericEdit.error, /Numbers are not allowed/);
+    console.log('PASS: REST, socket send and message edit reject numbers including Unicode digits.');
     const read = once(secondViewer, 'messagesRead', payload => payload.conversationId === conversation);
     await api(viewer, '/messages/' + conversation + '/read', 'PATCH');
     assert((await read).messageIds.includes(saved.id));
@@ -102,9 +111,22 @@ async function run() {
       await page.goto(url, { timeout: 90000 });
       await chat.getByText('Chat reopened', { exact: true }).waitFor({ timeout: 45000 });
       await page.waitForTimeout(1000);
+      const composer = page.getByPlaceholder('Type a message...', { exact: true });
+      await composer.fill('Hello 123४५६٧٨９² world');
+      assert.equal(await composer.inputValue(), 'Hello  world');
+      await composer.pressSequentially('9302153055');
+      assert.equal(await composer.inputValue(), 'Hello  world');
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+      await page.evaluate(() => navigator.clipboard.writeText('Call 123४५६ me'));
+      await composer.fill('');
+      await composer.press('Control+V');
+      await page.waitForTimeout(100);
+      assert.equal(await composer.inputValue(), 'Call  me');
+      await composer.fill('');
+      console.log('PASS: browser typing and real clipboard paste cannot insert numbers or produce ###.');
       const timings = [];
       for (let i = 0; i < 3; i++) {
-        const content = 'Realtime browser message ' + i;
+        const content = 'Realtime browser message ' + ['one', 'two', 'three'][i];
         const start = performance.now();
         await send(content);
         await chat.getByText(content, { exact: true }).waitFor();

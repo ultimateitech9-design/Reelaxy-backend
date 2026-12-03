@@ -181,6 +181,17 @@ export class MatchesService {
     return this.enrichMatches(matches, userId);
   }
 
+  /** Resolve an explicitly opened chat even before its first message exists. */
+  async findConversation(userId: string, id: string) {
+    const match = await this.matchesWithProfilesQuery()
+      .where('match.id = :id', { id })
+      .andWhere('(match.senderId = :userId OR match.receiverId = :userId)', { userId })
+      .andWhere("COALESCE(match.hiddenFromChatForUserIds, '') NOT LIKE CONCAT('%', CHAR(34), :userId, CHAR(34), '%')")
+      .getOne();
+    if (!match) throw new NotFoundException('Conversation not found. Open the profile from Discover to start chatting.');
+    return (await this.enrichMatches([match], userId))[0];
+  }
+
   async findForFilter(
     userId: string,
     filter?: 'active' | 'sent' | 'received' | 'liked_me' | 'i_liked' | 'blocked' | 'messages',
