@@ -369,6 +369,29 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     return { userIds: await this.usersService.visibleOnlineUserIds(liveIds) };
   }
 
+  /** REST fallback and socket sends share the same immediate delivery path. */
+  async deliverMessage(savedMessage: any) {
+    const messageForSender = {
+      ...savedMessage,
+      deliveryStatus: this.isUserOnline(savedMessage.receiverId) ? 'delivered' : 'sent',
+    };
+    this.emitToUser(savedMessage.receiverId, 'receiveMessage', await this.messagesService.forViewer(savedMessage, savedMessage.receiverId));
+    this.emitToUser(savedMessage.senderId, 'receiveMessage', messageForSender);
+    return messageForSender;
+  }
+
+  conversationsChanged(userIds: string[], conversationIds: string[]) {
+    for (const id of new Set(userIds)) this.emitToUser(id, 'conversationsChanged', { conversationIds });
+  }
+
+  publishRead(conversationId: string, readerId: string, messages: any[]) {
+    const payload = { conversationId, readerId, messageIds: messages.map(message => message.id) };
+    for (const id of new Set([readerId, ...messages.map(message => message.senderId)])) {
+      this.emitToUser(id, 'messagesRead', payload);
+    }
+    return payload;
+  }
+
   @SubscribeMessage('sendMessage')
   async handleSendMessage(
     @MessageBody() data: { conversationId: string; receiverId: string; content: string; replyToMessageId?: string },
@@ -384,16 +407,7 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
       return { error: error?.message || 'Could not send message' };
     }
 
-    const messageForSender = {
-      ...savedMessage,
-      deliveryStatus: this.isUserOnline(data.receiverId) ? 'delivered' : 'sent',
-    };
-
-    // Emit to recipient if online
-    this.emitToUser(data.receiverId, 'receiveMessage', await this.messagesService.forViewer(savedMessage, data.receiverId));
-    
-    // Emit back to sender (optional, can be optimistic on client)
-    this.server.to(client.id).emit('receiveMessage', messageForSender);
+    const messageForSender = await this.deliverMessage(savedMessage);
 
     // Keep the existing event and acknowledge the request separately. Nest treats
     // an { event, data } return as an emit, leaving socket callbacks unanswered.
@@ -412,8 +426,9 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     try {
       const message = await this.messagesService.update(data.messageId, userId, data.content);
       this.emitToUser(data.receiverId, 'messageUpdated', message);
-      this.server.to(client.id).emit('messageUpdated', message);
-      return { event: 'messageUpdated', data: message };
+      this.emitToUser(userId, 'messageUpdated', message);
+      this.conversationsChanged([message.senderId, message.receiverId], [message.conversationId]);
+      return { data: message };
     } catch (error: any) {
       return { error: error?.message || 'Could not edit message' };
     }
@@ -431,9 +446,10 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
       const scope = data.scope || 'me';
       const message = await this.messagesService.remove(data.messageId, userId, scope);
       const payload = { message, scope, userId };
-      if (scope === 'everyone') this.emitToUser(data.receiverId, 'messageDeleted', payload);
-      this.server.to(client.id).emit('messageDeleted', payload);
-      return { event: 'messageDeleted', data: payload };
+      if (scope === 'everyone') this.emitToUser(message.receiverId, 'messageDeleted', payload);
+      this.emitToUser(userId, 'messageDeleted', payload);
+      this.conversationsChanged(scope === 'everyone' ? [userId, message.receiverId] : [userId], [message.conversationId]);
+      return { data: payload };
     } catch (error: any) {
       return { error: error?.message || 'Could not delete message' };
     }
@@ -535,17 +551,8 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
 
     try {
       const readMessages = await this.messagesService.markAsRead(data.conversationId, readerId);
-      const payload = {
-        conversationId: data.conversationId,
-        readerId,
-        messageIds: readMessages.map((message) => message.id),
-      };
-
-      const senderIds = new Set(readMessages.map((message) => message.senderId));
-      senderIds.forEach((senderId) => this.emitToUser(senderId, 'messagesRead', payload));
-      this.server.to(client.id).emit('messagesRead', payload);
-
-      return { event: 'messagesRead', data: payload };
+      const payload = this.publishRead(data.conversationId, readerId, readMessages);
+      return { data: payload };
     } catch (error: any) {
       return { error: error?.message || 'Could not mark messages as read' };
     }

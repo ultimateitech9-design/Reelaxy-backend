@@ -1,15 +1,23 @@
 import { Controller, Get, Post, Body, Param, Delete, Patch, Query, UseGuards, Request } from '@nestjs/common';
 import { MessagesService } from './messages.service';
 import { AuthGuard } from '@nestjs/passport';
+import { MessagesGateway } from './messages.gateway';
 
 @UseGuards(AuthGuard('jwt'))
 @Controller('messages')
 export class MessagesController {
-  constructor(private readonly messagesService: MessagesService) {}
+  constructor(private readonly messagesService: MessagesService, private readonly gateway: MessagesGateway) {}
+
+  private async removeMessage(id: string, userId: string, scope: 'me' | 'everyone') {
+    const message = await this.messagesService.remove(id, userId, scope);
+    this.gateway.conversationsChanged(scope === 'everyone' ? [message.senderId, message.receiverId] : [userId], [message.conversationId]);
+    return message;
+  }
 
   @Post('batch-delete')
   async batchDelete(@Request() req, @Body('messageIds') messageIds: string[]) {
-    await this.messagesService.removeMany(messageIds, req.user.userId);
+    const messages = await this.messagesService.removeMany(messageIds, req.user.userId);
+    this.gateway.conversationsChanged([req.user.userId], [...new Set(messages.map(message => message.conversationId))]);
     return { success: true };
   }
 
@@ -37,28 +45,32 @@ export class MessagesController {
     @Body('content') content: string,
     @Body('replyToMessageId') replyToMessageId?: string,
   ) {
-    return this.messagesService.create(conversationId, req.user.userId, receiverId, content || text, replyToMessageId);
+    const message = await this.messagesService.create(conversationId, req.user.userId, receiverId, content || text, replyToMessageId);
+    return this.gateway.deliverMessage(message);
   }
 
   @Delete(':id')
   async deleteMessage(@Request() req, @Param('id') id: string, @Body('scope') scope?: 'me' | 'everyone') {
-    return this.messagesService.remove(id, req.user.userId, scope || 'me');
+    return this.removeMessage(id, req.user.userId, scope || 'me');
   }
 
   @Post(':id/delete')
   async deleteMessageAction(@Request() req, @Param('id') id: string, @Body('scope') scope?: 'me' | 'everyone') {
-    return this.messagesService.remove(id, req.user.userId, scope || 'me');
+    return this.removeMessage(id, req.user.userId, scope || 'me');
   }
 
   @Delete('conversation/:conversationId')
   async clearConversation(@Request() req, @Param('conversationId') conversationId: string) {
     await this.messagesService.clearConversation(conversationId, req.user.userId);
+    this.gateway.conversationsChanged([req.user.userId], [conversationId]);
     return { success: true };
   }
 
   @Patch(':id')
   async editMessage(@Request() req, @Param('id') id: string, @Body('content') content: string) {
-    return this.messagesService.update(id, req.user.userId, content);
+    const message = await this.messagesService.update(id, req.user.userId, content);
+    this.gateway.conversationsChanged([message.senderId, message.receiverId], [message.conversationId]);
+    return message;
   }
 
   @Patch(':id/pin')
@@ -78,7 +90,8 @@ export class MessagesController {
 
   @Patch(':conversationId/read')
   async markAsRead(@Request() req, @Param('conversationId') conversationId: string) {
-    await this.messagesService.markAsRead(conversationId, req.user.userId);
+    const messages = await this.messagesService.markAsRead(conversationId, req.user.userId);
+    this.gateway.publishRead(conversationId, req.user.userId, messages);
     return { success: true };
   }
 }

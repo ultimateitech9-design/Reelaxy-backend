@@ -5,6 +5,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { MatchRelation, MatchStatus } from './match.entity';
 import { Message } from '../messages/message.entity';
+import { visibleChatMessageSql } from '../messages/message-visibility';
 import { User } from '../users/user.entity';
 import { PlanUsageService } from '../plans/plan-usage.service';
 import { activePlan, isWoman } from '../plans/plan-entitlements';
@@ -88,9 +89,12 @@ export class MatchesService {
         .select('latest.content')
         .from(Message, 'latest')
         .where('latest.conversationId = message.conversationId')
+        .andWhere(visibleChatMessageSql('latest'))
         .orderBy('latest.createdAt', 'DESC')
+        .addOrderBy('latest.id', 'DESC')
         .limit(1), 'lastMessage')
       .where('message.conversationId IN (:...matchIds)', { matchIds: matches.map((match) => match.id) })
+      .andWhere(visibleChatMessageSql('message'))
       .setParameters({ userId, isRead: false })
       .groupBy('message.conversationId')
       .getRawMany<{ conversationId: string; lastMessageTime: string | Date | null; unreadCount: string; lastMessage: string | null }>();
@@ -188,7 +192,7 @@ export class MatchesService {
 
     if (filter === 'messages') {
       query
-        .andWhere('EXISTS (SELECT 1 FROM messages history WHERE history.conversationId = match.id)')
+        .andWhere(`EXISTS (SELECT 1 FROM messages history WHERE history.conversationId = match.id AND ${visibleChatMessageSql('history')})`)
         .andWhere("COALESCE(match.hiddenFromChatForUserIds, '') NOT LIKE CONCAT('%', CHAR(34), :userId, CHAR(34), '%')");
     } else if (filter === 'active') {
       query

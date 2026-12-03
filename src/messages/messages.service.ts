@@ -182,11 +182,13 @@ export class MessagesService {
     const beforeDate = before ? new Date(before) : null;
     const hasValidCursor = !!beforeDate && !Number.isNaN(beforeDate.getTime());
     try {
-      const messages = await this.msgRepo.find({
-        where: hasValidCursor ? { conversationId, createdAt: LessThan(beforeDate!) } : { conversationId },
-        order: { createdAt: 'DESC' },
-        take: limit,
-      });
+      const query = this.msgRepo.createQueryBuilder('message')
+        .where('message.conversationId = :conversationId', { conversationId })
+        .andWhere("COALESCE(message.deletedForUserIds, '') NOT LIKE CONCAT('%', CHAR(34), :userId, CHAR(34), '%')", { userId })
+        .orderBy('message.createdAt', 'DESC')
+        .take(limit);
+      if (hasValidCursor) query.andWhere('message.createdAt < :before', { before: beforeDate });
+      const messages = await query.getMany();
       const visible = messages
         .filter((message) => !this.parseUserList(message.deletedForUserIds).includes(userId))
         .reverse();
@@ -228,6 +230,10 @@ export class MessagesService {
       if (sent >= limits.messagesPerUser) {
         throw new BadRequestException(`Free plan allows ${limits.messagesPerUser} messages to each match. Upgrade for unlimited messages.`);
       }
+    }
+    // New messages reopen a cleared chat; per-message deletion stays intact.
+    if (match.hiddenFromChatForUserIds) {
+      await this.matchRepo.update(match.id, { hiddenFromChatForUserIds: null });
     }
     const safeContent = this.maskPhoneNumbers(content);
     const msg = this.msgRepo.create({ conversationId, senderId, receiverId, content: safeContent, replyToMessageId: replyToMessageId || null });
@@ -343,7 +349,7 @@ export class MessagesService {
     await this.matchRepo.save(match);
   }
 
-  async removeMany(ids: string[], userId: string): Promise<void> {
+  async removeMany(ids: string[], userId: string): Promise<Message[]> {
     const messages = await this.msgRepo.find({
       where: [
         { id: In(ids), senderId: userId },
@@ -358,6 +364,7 @@ export class MessagesService {
         return this.msgRepo.save(message);
       }));
     }
+    return messages;
   }
 
   async update(id: string, userId: string, newContent: string): Promise<Message> {
