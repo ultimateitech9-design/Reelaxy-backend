@@ -17,6 +17,8 @@ import { MatchesService } from '../matches/matches.service';
 import { VideoCall } from './video-call.entity';
 import { WebPushService } from '../push-notifications/web-push.service';
 import { DirectCallsService, UPGRADE_REQUIRED } from '../direct-calls/direct-calls.service';
+import { IpBlockService } from '../security/ip-block.service';
+import { ipFromHeaders } from '../common/client-ip';
 
 /** Allow a page reload to rejoin the same audio/video call. */
 const OFFLINE_END_DELAY_MS = 60_000;
@@ -75,6 +77,7 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     private readonly jwtService: JwtService,
     private readonly directCalls: DirectCallsService,
     private readonly webPush: WebPushService,
+    private readonly ipBlocks: IpBlockService,
   ) {}
 
   /**
@@ -262,6 +265,7 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
 
     try {
       if (!token) throw new Error('Missing socket token');
+      if (await this.ipBlocks.isBlocked(ipFromHeaders(client.handshake.headers as any, client.handshake.address))) throw new Error('IP blocked');
       const jwtSecret = process.env.JWT_SECRET?.trim();
       if (!jwtSecret) throw new Error('JWT_SECRET must be configured in .env');
       const payload = await this.jwtService.verifyAsync(token, {

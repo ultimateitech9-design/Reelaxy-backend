@@ -96,6 +96,8 @@ export class AuthService {
 
   private async startSession(user: User, context: LoginContext = {}) {
     const now = new Date();
+    const ip = context.ipAddress && context.ipAddress !== 'Unknown' ? context.ipAddress.slice(0, 64) : null;
+    if (ip) await this.userRepo.update(user.id, { lastLoginIp: ip }).catch(() => undefined);
     try {
       const log = await this.auditRepo.save(this.auditRepo.create({
         userId: user.id,
@@ -189,7 +191,7 @@ export class AuthService {
     return { message: 'Password updated successfully.' };
   }
 
-  async register(dto: VerifyRegistrationDto) {
+  async register(dto: VerifyRegistrationDto, context: LoginContext = {}) {
     const email = dto.email.trim().toLowerCase();
     const hasGpsCoordinates = dto.locationLatitude != null || dto.locationLongitude != null;
     if (hasGpsCoordinates && (dto.locationLatitude == null || dto.locationLongitude == null || dto.locationAccuracy == null || dto.locationAccuracy > 1500)) {
@@ -232,12 +234,13 @@ export class AuthService {
       planExpiresAt: null,
       status: 'active',
       emailVerifiedAt: new Date(),
+      signupIp: context.ipAddress && context.ipAddress !== 'Unknown' ? context.ipAddress.slice(0, 64) : null,
     });
     const saved = await this.userRepo.save(user);
     await this.referrals.attach(saved.id, dto.referralCode);
     await this.referrals.tryReward(saved.id);
     this.registrationOtpService.sendWelcomeEmail(saved.email, saved.name);
-    const { password: _, ...safe } = saved as any;
+    const { password: _, signupIp: _ip, ...safe } = saved as any;
     return { message: 'Account created successfully', user: safe };
   }
 
@@ -324,6 +327,7 @@ export class AuthService {
         status: 'active',
         onboardingCompleted: false,
         emailVerifiedAt: new Date(),
+        signupIp: context.ipAddress && context.ipAddress !== 'Unknown' ? context.ipAddress.slice(0, 64) : null,
       }));
       isNewUser = true;
       await this.referrals.attach(user.id, referralCode);
@@ -380,6 +384,7 @@ export class AuthService {
       isGuest: true,
       // Guests count as men: they see women in Discover, and women see them.
       gender: 'male',
+      signupIp: context.ipAddress && context.ipAddress !== 'Unknown' ? context.ipAddress.slice(0, 64) : null,
     }));
 
     // Guests can join with an invite; the reward is paid once they make the account permanent.

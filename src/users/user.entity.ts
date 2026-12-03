@@ -204,6 +204,14 @@ export class User {
   @Column({ default: 'en', length: 10 })
   language: string;
 
+  /** IP the account was created from (guest, email or Google sign-up). */
+  @Column({ type: 'varchar', length: 64, nullable: true, select: false })
+  signupIp: string | null;
+
+  /** IP of the most recent login. */
+  @Column({ type: 'varchar', length: 64, nullable: true, select: false })
+  lastLoginIp: string | null;
+
   @CreateDateColumn()
   createdAt: Date;
 

@@ -18,6 +18,8 @@ import { GoogleAuthDto } from './dto/google-auth.dto';
 import { RequestRegistrationOtpDto } from './dto/request-registration-otp.dto';
 import { VerifyRegistrationDto } from './dto/verify-registration.dto';
 import { GuestLoginDto } from './dto/guest-login.dto';
+import { clientIp } from '../common/client-ip';
+import { IpBlockService } from '../security/ip-block.service';
 import { RequestPasswordResetDto } from './dto/request-password-reset.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 
@@ -26,17 +28,13 @@ export class AuthController {
   constructor(
     private readonly authService: AuthService,
     private readonly blacklist: TokenBlacklistService,
+    private readonly ipBlocks: IpBlockService,
   ) {}
 
   private loginContext(request: Request) {
-    const forwarded = request.headers['x-forwarded-for'];
-    const forwardedIp = Array.isArray(forwarded) ? forwarded[0] : forwarded?.split(',')[0];
-    const ipAddress = (forwardedIp && forwardedIp !== 'Unknown' ? forwardedIp : undefined)
-      || request.ip
-      || request.socket.remoteAddress
-      || 'Unknown';
+    const ipAddress = clientIp(request as any);
     return {
-      ipAddress: ipAddress.trim(),
+      ipAddress: ipAddress === 'unknown' ? 'Unknown' : ipAddress,
       device: String(request.headers['x-client-user-agent'] || request.headers['user-agent'] || 'Unknown device'),
     };
   }
@@ -48,7 +46,8 @@ export class AuthController {
 
   @Post('register/request-otp')
   @HttpCode(HttpStatus.OK)
-  requestRegistrationOtp(@Body() dto: RequestRegistrationOtpDto) {
+  async requestRegistrationOtp(@Body() dto: RequestRegistrationOtpDto, @Req() request: Request) {
+    await this.ipBlocks.assertAllowed(clientIp(request as any));
     return this.authService.requestRegistrationOtp(dto.email);
   }
 
@@ -65,8 +64,10 @@ export class AuthController {
   }
 
   @Post('register')
-  register(@Body() dto: VerifyRegistrationDto) {
-    return this.authService.register(dto);
+  async register(@Body() dto: VerifyRegistrationDto, @Req() request: Request) {
+    const context = this.loginContext(request);
+    await this.ipBlocks.assertAllowed(context.ipAddress);
+    return this.authService.register(dto, context);
   }
 
   @Post('login')

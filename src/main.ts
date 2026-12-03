@@ -2,6 +2,8 @@ import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { Logger, ValidationPipe } from '@nestjs/common';
 import { AppModule } from './app.module';
+import { IP_BLOCKED_MESSAGE, IpBlockService } from './security/ip-block.service';
+import { clientIp } from './common/client-ip';
 import helmet from 'helmet';
 import * as dotenv from 'dotenv';
 import { NestExpressApplication } from '@nestjs/platform-express';
@@ -93,6 +95,27 @@ async function bootstrap() {
       maintenanceMode: true,
       message: 'Reelaxy is temporarily unavailable for scheduled maintenance.',
     });
+  });
+
+  // Blocked IPs (super admin → Security) cannot use the API at all. Staff
+  // logins stay open and admin tokens pass, so nobody locks themselves out.
+  const ipBlocks = app.get(IpBlockService);
+  app.use(async (request: Request, response: Response, next: NextFunction) => {
+    try {
+      if (!await ipBlocks.isBlocked(clientIp(request))) return next();
+      const path = request.path.replace(/\/$/, '') || '/';
+      if (path === '/auth/super-admin/login' || path === '/auth/management/login' || path === '/api/health'
+        || path === '/payments/razorpay/webhook' || path === '/wallet/razorpay/webhook') return next();
+      const authorization = request.headers.authorization;
+      const token = authorization?.startsWith('Bearer ') ? authorization.slice(7).trim() : '';
+      if (token) {
+        const payload = await jwtService.verifyAsync<{ role?: string }>(token).catch(() => null);
+        if (payload?.role === 'super_admin' || payload?.role === 'admin') return next();
+      }
+    } catch {
+      return next();
+    }
+    return response.status(403).json({ statusCode: 403, code: 'IP_BLOCKED', message: IP_BLOCKED_MESSAGE });
   });
 
   // Security: Secure HTTP headers

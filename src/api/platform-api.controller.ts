@@ -24,6 +24,7 @@ import { requestContext } from '../common/request-context';
 import { CoinTransaction } from '../users/coin-transaction.entity';
 import { VideoCall } from '../messages/video-call.entity';
 import { DEFAULT_DIRECT_CALL_SETTINGS, DirectCallSettings } from '../direct-calls/direct-calls.service';
+import { IpBlockService } from '../security/ip-block.service';
 
 export class CreatePlatformUserDto {
   @IsString()
@@ -292,7 +293,17 @@ export class PlatformApiController {
     private readonly userActivity: UserActivityService,
     private readonly adminAccounts: AdminAccountsService,
     private readonly paymentsService: PaymentsService,
+    private readonly ipBlocks: IpBlockService,
   ) {}
+
+  /** Sign-up and last-login IPs, how many accounts share each, and whether each is blocked. */
+  private async ipDetails(userId: string) {
+    const row = await this.userRepo.createQueryBuilder('u').select('u.id').addSelect(['u.signupIp', 'u.lastLoginIp']).where('u.id = :userId', { userId }).getOne();
+    const ips = [row?.signupIp, row?.lastLoginIp].filter((ip): ip is string => Boolean(ip));
+    const counts = await this.ipBlocks.accountCounts(ips);
+    const describe = async (ip: string | null | undefined) => ip ? { ip, accounts: counts.get(ip) ?? 1, blocked: await this.ipBlocks.isBlocked(ip) } : null;
+    return { signupIp: await describe(row?.signupIp), lastLoginIp: await describe(row?.lastLoginIp) };
+  }
 
   private async creationOrigins(users: User[]) {
     const ids = [...new Set(users.map(user => user.createdByCoordinatorId).filter(Boolean))];
@@ -589,7 +600,8 @@ export class PlatformApiController {
         LOWER(user.name) LIKE :term OR
         LOWER(user.email) LIKE :term
         ${actor.role === 'super_admin' ? 'OR EXISTS (SELECT 1 FROM agents registrationCoordinator WHERE registrationCoordinator.id = user.createdByCoordinatorId AND (LOWER(registrationCoordinator.name) LIKE :term OR LOWER(registrationCoordinator.email) LIKE :term))' : ''}
-      )`, { term: `%${term}%` });
+        ${actor.role === 'super_admin' ? 'OR user.signupIp = :ipTerm OR user.lastLoginIp = :ipTerm' : ''}
+      )`, { term: `%${term}%`, ipTerm: term });
     }
 
     const [users, total] = await query.skip((page - 1) * limit).take(limit).getManyAndCount();
@@ -667,6 +679,7 @@ export class PlatformApiController {
       user: actor.role === 'super_admin' ? {
         ...necessary,
         ...(await this.creationOrigins([user])).get(user.id),
+        ...(await this.ipDetails(user.id)),
         activity: await this.userActivity.get(id),
         age: user.age,
         birthDate: user.birthDate,

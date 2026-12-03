@@ -28,6 +28,8 @@ import { CoordinatorsModule } from './coordinators/coordinators.module';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import { StaffActivityInterceptor } from './common/staff-activity.interceptor';
 
+import { SecurityModule } from './security/security.module';
+
 dotenv.config();
 
 @Module({
@@ -57,6 +59,7 @@ dotenv.config();
         queueLimit: parseInt(process.env.DB_POOL_QUEUE_LIMIT || '0', 10),
       },
     }),
+    SecurityModule,
     AuthModule,
     UsersModule,
     AdminModule,
