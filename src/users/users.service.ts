@@ -129,6 +129,11 @@ export class UsersService {
     if (!existingUser) throw new NotFoundException('User not found.');
 
     const sanitizedData: any = { ...data };
+    // Guests cannot change gender: only a permanent account can (see /users/me/upgrade/verify).
+    if (existingUser.isGuest && sanitizedData.gender !== undefined
+      && String(sanitizedData.gender || '').trim().toLowerCase() !== String(existingUser.gender || '').trim().toLowerCase()) {
+      throw new ForbiddenException('Make your account permanent to change your gender.');
+    }
     if (sanitizedData.photos) {
       const uniquePhotos = [...new Set(sanitizedData.photos.filter(Boolean))];
       const maxPhotos = entitlementsFor(existingUser).profilePhotos;

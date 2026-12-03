@@ -8,6 +8,11 @@ import { DataSource, EntityManager, MoreThanOrEqual, Repository } from 'typeorm'
 import { Coupon } from '../payments/coupon.entity';
 import { CoinTransaction } from './coin-transaction.entity';
 import { User } from './user.entity';
+import { PlatformSetting } from '../platform/platform-setting.entity';
+import { DEFAULT_DIRECT_CALL_SETTINGS } from '../direct-calls/direct-calls.service';
+
+/** Smallest "custom amount" recharge; the fixed coin packs can be cheaper. */
+export const MIN_CUSTOM_RECHARGE_COINS = 1000;
 
 @Injectable()
 export class WalletPaymentsService {
@@ -80,6 +85,11 @@ export class WalletPaymentsService {
 
   async createRechargeOrder(userId: string, amount: number, couponCode?: string) {
     const coins = Number(amount); if (!Number.isInteger(coins) || coins < 10 || coins > 100000) throw new BadRequestException('Recharge between 10 and 100000 coins.');
+    if (coins < MIN_CUSTOM_RECHARGE_COINS) {
+      const setting = await this.dataSource.getRepository(PlatformSetting).findOne({ where: { key: 'direct_calls' } });
+      const packs = Array.isArray((setting?.value as any)?.packs) ? (setting!.value as any).packs.map(Number) : DEFAULT_DIRECT_CALL_SETTINGS.packs;
+      if (!packs.includes(coins)) throw new BadRequestException(`Custom recharge must be at least ₹${MIN_CUSTOM_RECHARGE_COINS}.`);
+    }
     const user = await this.users.findOne({ where: { id: userId } }); if (!user) throw new NotFoundException('User not found.');
     const fullPaise = coins * this.coinPricePaise();
     const transaction = await this.dataSource.transaction(async (manager) => {

@@ -62,7 +62,7 @@ export class EmailManagementService {
   }
 
   /** Step 2: verify the code, set email + password, and keep everything else (chats, likes, wallet). */
-  async verifyGuestUpgrade(userId: string, otp: string, password: string, name?: string) {
+  async verifyGuestUpgrade(userId: string, otp: string, password: string, name?: string, gender?: string) {
     const user = await this.users.findOne({ where: { id: userId }, select: ['id', 'isGuest', 'name'] });
     if (!user?.isGuest) throw new BadRequestException('This account is already permanent.');
     const challenge = await this.verify(userId, 'guest_upgrade', otp);
@@ -71,13 +71,13 @@ export class EmailManagementService {
     const hashed = await bcrypt.hash(password, 12);
     const newName = name?.trim() || user.name;
     await this.dataSource.transaction(async manager => {
-      await manager.getRepository(User).update(userId, { email: challenge.email, password: hashed, isGuest: false, emailVerifiedAt: now, name: newName });
+      await manager.getRepository(User).update(userId, { email: challenge.email, password: hashed, isGuest: false, emailVerifiedAt: now, name: newName, ...(gender ? { gender } : {}) });
       await manager.getRepository(UserEmail).delete({ userId });
       await manager.getRepository(UserEmail).save(manager.getRepository(UserEmail).create({ userId, email: challenge.email, isPrimary: true, loginEnabled: true, verifiedAt: now }));
     });
     await this.challenges.delete(challenge.id);
     await this.referrals.tryReward(userId);
-    return { message: 'Your account is now permanent. Log in any time with this email and password.', email: challenge.email, name: newName };
+    return { message: 'Your account is now permanent. Log in any time with this email and password.', email: challenge.email, name: newName, gender: gender || undefined };
   }
 
   async requestRecovery(userId: string) { const secondary = await this.emails.findOne({ where: { userId, isPrimary: false }, order: { createdAt: 'ASC' } }); if (!secondary?.verifiedAt) throw new BadRequestException('No verified secondary email is available. Please contact support for account recovery.'); return this.send(userId, 'recovery', secondary.email, 'recover your email access'); }
