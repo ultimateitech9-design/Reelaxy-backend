@@ -22,10 +22,20 @@ async function run() {
       role: 'user', status: 'active', gender: 'male', birthDate: null, photos: [], isGuest: true, ...extra }));
     const woman = await make('Discovery viewer', { isGuest: false, gender: 'female', birthDate: new Date('1995-01-01') });
     const man = await make('Discovery viewer male', { isGuest: false, birthDate: new Date('1995-01-01') });
+    const guestViewer = await make('Discovery guest viewer', { gender: null });
     const prefix = 'GuestRegression ' + randomUUID().slice(0, 8);
     const eligible = [await make(prefix + ' Male Guest'), await make(prefix + ' Legacy Guest', { gender: null }), await make(prefix + ' Adult Guest', { birthDate: new Date('1995-01-01') })];
     await make(prefix + ' Inactive', { status: 'deactivated' });
     await make(prefix + ' Female Guest', { gender: 'female' });
+    const guestProfession = 'Guest Profession ' + randomUUID().slice(0, 8);
+    const adultFemale = await make(prefix + ' Adult Female Guest', { gender: 'female', birthDate: new Date('1997-03-03'), profession: guestProfession, spokenLanguages: ['Hindi'] });
+    const aliasFemale = await make(prefix + ' Adult Woman Guest', { gender: ' woman ', birthDate: new Date('1995-01-01') });
+    const registeredFemale = await make(prefix + ' Registered Female', { isGuest: false, gender: 'female', birthDate: new Date('1995-01-01') });
+    await make(prefix + ' Underage Female Guest', { gender: 'female', birthDate: new Date('2015-01-01') });
+    await make(prefix + ' Inactive Female Guest', { gender: 'female', status: 'deactivated', birthDate: new Date('1995-01-01') });
+    await make(prefix + ' Older Female Guest', { gender: 'female', birthDate: new Date('1900-01-01') });
+    const blockedFemale = await make(prefix + ' Blocked Female Guest', { gender: 'female', birthDate: new Date('1995-01-01') });
+    for (const viewer of [man, guestViewer]) await runner.manager.getRepository(MatchRelation).save({ senderId: viewer.id, receiverId: blockedFemale.id, status: 'BLOCKED' });
     await make(prefix + ' Underage', { birthDate: new Date('2015-01-01') });
     await make(prefix + ' Incomplete Member', { isGuest: false });
     const blocked = await make(prefix + ' Blocked');
@@ -54,10 +64,28 @@ async function run() {
     assert(compact.items.every(profile => profile.isGuest === true));
     const verified = await discovery.getSuggestions(woman.id, { ...filters, verifiedOnly: true });
     assert.equal(verified.items.length, 0, 'Guest visibility must not bypass Verified only');
-    const maleResult = await discovery.getSuggestions(man.id, filters);
-    assert.equal(maleResult.items.length, 0, 'Guests are only shown to female viewers');
+    for (const viewer of [man, guestViewer]) {
+      const expected = [adultFemale.id, aliasFemale.id, registeredFemale.id].sort();
+      const result = await discovery.getSuggestions(viewer.id, { ...filters, limit: 24 });
+      assert.deepEqual(result.items.map(profile => profile.id).sort(), expected, 'Men and guests see adult female guests alongside registered women');
+      assert(result.items.every(profile => frontendFilter(profile, { ...filters, search: '', interests: [] })));
+      const search = await discovery.getSuggestions(viewer.id, { ...filters, nameSearch: true, compact: true, limit: 24 });
+      assert.deepEqual(search.items.map(profile => profile.id).sort(), expected);
+      const verifiedOnly = await discovery.getSuggestions(viewer.id, { ...filters, verifiedOnly: true, limit: 24 });
+      assert.equal(verifiedOnly.items.length, 0);
+      const onlineOnly = await discovery.getSuggestions(viewer.id, { ...filters, presence: 'online', limit: 24 });
+      assert.equal(onlineOnly.items.length, 0);
+      const narrowAge = await discovery.getSuggestions(viewer.id, { ...filters, ageMin: 40, limit: 24 });
+      assert.equal(narrowAge.items.length, 0);
+      const profession = await discovery.getSuggestions(viewer.id, { ...filters, search: undefined, professions: [guestProfession], limit: 24 });
+      assert.deepEqual(profession.items.map(profile => profile.id), [adultFemale.id]);
+      assert((await discovery.professionOptions(viewer.id)).professions.some(option => option.name === guestProfession));
+      assert((await discovery.languageOptions(viewer.id)).languages.some(option => option.name === 'Hindi'));
+      assert.equal((await repository.findOneByOrFail({ id: adultFemale.id })).isGuest, true, 'Visibility must not convert a guest into a registered account');
+    }
     console.log('PASS: female Discover and compact search return active guests; real page filter keeps unknown-age guest cards.');
-    console.log('PASS: blocked, inactive, underage, female-guest and incomplete member exclusions, cursor pagination and verified-only settings.');
+    console.log('PASS: male and guest viewers see adult female guest profiles in Discover and compact search, including profession/language options.');
+    console.log('PASS: gender aliases, blocks, inactive/underage/unknown-age/over-90 exclusions, age/profession/online/verified filters, pagination; guest account status preserved.');
   } finally {
     await runner.rollbackTransaction();
     await runner.release();

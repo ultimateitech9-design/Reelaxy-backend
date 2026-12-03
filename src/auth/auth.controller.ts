@@ -17,6 +17,7 @@ import { LoginDto } from './dto/login.dto';
 import { GoogleAuthDto } from './dto/google-auth.dto';
 import { RequestRegistrationOtpDto } from './dto/request-registration-otp.dto';
 import { VerifyRegistrationDto } from './dto/verify-registration.dto';
+import { GuestLoginDto } from './dto/guest-login.dto';
 import { RequestPasswordResetDto } from './dto/request-password-reset.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 
@@ -77,7 +78,7 @@ export class AuthController {
   /** Fast login: creates a guest account and signs it in, no form needed. */
   @Post('guest')
   @HttpCode(HttpStatus.OK)
-  guestLogin(@Req() request: Request, @Body() body: { referralCode?: string } = {}) {
+  guestLogin(@Req() request: Request, @Body() body: GuestLoginDto) {
     return this.authService.guestLogin(this.loginContext(request), typeof body?.referralCode === 'string' ? body.referralCode.slice(0, 16) : undefined);
   }
 

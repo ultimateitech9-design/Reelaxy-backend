@@ -69,6 +69,12 @@ function yearsAgo(years: number): Date {
   return date;
 }
 
+function adultGuestBirthDates() {
+  const earliest = yearsAgo(DEFAULT_MAX_AGE + 1);
+  earliest.setDate(earliest.getDate() + 1);
+  return { guestMinBirthDate: toDateOnly(earliest), guestMaxBirthDate: toDateOnly(yearsAgo(DEFAULT_MIN_AGE)) };
+}
+
 @Injectable()
 export class DiscoveryService {
   constructor(
@@ -94,7 +100,7 @@ export class DiscoveryService {
       .select('user.spokenLanguages', 'langs')
       .where("user.role = 'user' AND user.status = 'active' AND user.id <> :me", { me: currentUserId })
       .andWhere('LOWER(TRIM(user.gender)) IN (:...genders)', { genders })
-      .andWhere('user.isGuest = 0')
+      .andWhere('(user.isGuest = 0 OR user.birthDate BETWEEN :guestMinBirthDate AND :guestMaxBirthDate)', adultGuestBirthDates())
       .andWhere('user.spokenLanguages IS NOT NULL')
       .getRawMany();
     const counts = new Map<string, number>();
@@ -113,7 +119,7 @@ export class DiscoveryService {
       .addSelect('COUNT(*)', 'count')
       .where("user.role = 'user' AND user.status = 'active' AND user.id <> :me", { me: currentUserId })
       .andWhere('LOWER(TRIM(user.gender)) IN (:...genders)', { genders })
-      .andWhere('user.isGuest = 0')
+      .andWhere('(user.isGuest = 0 OR user.birthDate BETWEEN :guestMinBirthDate AND :guestMaxBirthDate)', adultGuestBirthDates())
       .andWhere("user.profession IS NOT NULL AND TRIM(user.profession) <> ''")
       // Same as Discover: only blocked people are left out.
       .andWhere((qb) => 'NOT EXISTS ' + qb.subQuery()
@@ -203,13 +209,14 @@ export class DiscoveryService {
       .setParameters({ minBirthDate: toDateOnly(minBirthDate), maxBirthDate });
     // Women also see guests (most guests are men trying Reelaxy). Guests have no
     // birth date, so the age filter only applies to them when they've added one.
-    // Everyone else never sees guests.
+    // Men and guest viewers can also see female guests who supplied an adult
+    // birth date. The gender clause below still excludes male/unknown guests.
     const viewerIsWoman = !currentUser?.isGuest && canonicalGender(currentUser?.gender) === 'female';
     if (viewerIsWoman) {
       query.andWhere(`((user.isGuest = 0 AND user.birthDate BETWEEN :minBirthDate AND :maxBirthDate)
         OR (user.isGuest = 1 AND (user.birthDate IS NULL OR user.birthDate BETWEEN :minBirthDate AND :maxBirthDate)))`);
     } else {
-      query.andWhere('user.isGuest = 0').andWhere('user.birthDate BETWEEN :minBirthDate AND :maxBirthDate');
+      query.andWhere('user.birthDate BETWEEN :minBirthDate AND :maxBirthDate');
     }
 
     if (filters.compact) {
