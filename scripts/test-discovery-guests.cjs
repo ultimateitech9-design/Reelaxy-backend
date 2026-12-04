@@ -8,10 +8,12 @@ const ds = require('../dist/data-source').default;
 const { User } = require('../dist/users/user.entity');
 const { MatchRelation } = require('../dist/matches/match.entity');
 const { DiscoveryService } = require('../dist/discovery/discovery.service');
+const { DiscoveryDismissal } = require('../dist/discovery/discovery-dismissal.entity');
 const ts = require('typescript');
 
 async function run() {
   assert(['localhost', '127.0.0.1'].includes(ds.options.host));
+  ds.setOptions({ entities: [...ds.options.entities, DiscoveryDismissal] });
   await ds.initialize();
   const runner = ds.createQueryRunner();
   await runner.connect();
@@ -42,7 +44,12 @@ async function run() {
     const blocked = await make(prefix + ' Blocked');
     await runner.manager.getRepository(MatchRelation).save({ senderId: woman.id, receiverId: blocked.id, status: 'BLOCKED' });
     await runner.manager.getRepository(MatchRelation).save({ senderId: nonBinary.id, receiverId: blocked.id, status: 'BLOCKED' });
-    const discovery = new DiscoveryService(repository, { searchUserIds: async () => null });
+    const discovery = new DiscoveryService(repository, { searchUserIds: async () => null }, runner.manager.getRepository(DiscoveryDismissal));
+    const nonBinaryProfile = await make('NonBinaryVisibility ' + randomUUID(), { gender: 'non-binary', isGuest: false, birthDate: new Date('1995-01-01') });
+    for (const viewer of [woman, man, guestViewer]) {
+      const result = await discovery.getSuggestions(viewer.id, { search: nonBinaryProfile.name, queue: true });
+      assert.deepEqual(result.items.map(profile => profile.id), [nonBinaryProfile.id], 'Incoming Non-binary visibility updates must survive the merge');
+    }
     const filters = { search: prefix, ageMin: 18, ageMax: 90, queue: true, limit: 2 };
     const found = [];
     let cursor;
@@ -66,6 +73,12 @@ async function run() {
     assert(compact.items.every(profile => profile.isGuest === true));
     const verified = await discovery.getSuggestions(woman.id, { ...filters, verifiedOnly: true });
     assert.equal(verified.items.length, 0, 'Guest visibility must not bypass Verified only');
+    await discovery.dismiss(woman.id, eligible[0].id);
+    const dismissed = await discovery.getSuggestions(woman.id, { ...filters, limit: 24 });
+    assert(!dismissed.items.some(profile => profile.id === eligible[0].id), 'Incoming Not interested action must hide the profile');
+    await discovery.undismiss(woman.id, eligible[0].id);
+    const restored = await discovery.getSuggestions(woman.id, { ...filters, limit: 24 });
+    assert(restored.items.some(profile => profile.id === eligible[0].id), 'Undo must restore the profile');
     for (const [interestedIn, expected] of [
       ['male', eligible.map(profile => profile.id)],
       ['female', [adultFemale.id, aliasFemale.id, registeredFemale.id]],

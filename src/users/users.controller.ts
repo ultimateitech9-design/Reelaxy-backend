@@ -5,23 +5,31 @@ import { UpdateProfileDto } from './dto/update-profile.dto';
 import { Roles, RolesGuard } from '../auth/roles.guard';
 import { EmailManagementService } from './email-management.service';
 import { EmailDto, EmailOtpDto, GuestUpgradeDto, OtpDto } from './dto/email-management.dto';
+import { AccountHistoryService, actorFrom } from '../account-history/account-history.service';
 
 @Controller('users')
 export class UsersController {
-  constructor(private readonly usersService: UsersService, private readonly emailManagement: EmailManagementService) {}
+  constructor(private readonly usersService: UsersService, private readonly emailManagement: EmailManagementService, private readonly history: AccountHistoryService) {}
+
+  /** Records a primary-email change made by the member. */
+  private async emailChanged<T>(req: any, result: Promise<T>) {
+    const value = await result;
+    void this.history.record({ id: req.user.userId }, 'email', actorFrom(req), { details: 'Changed primary email' });
+    return value;
+  }
 
   @UseGuards(AuthGuard('jwt')) @Post('me/upgrade/request-otp') requestGuestUpgrade(@Request() req: any, @Body() body: EmailDto) { return this.emailManagement.requestGuestUpgrade(req.user.userId, body.email); }
-  @UseGuards(AuthGuard('jwt')) @Post('me/upgrade/verify') verifyGuestUpgrade(@Request() req: any, @Body() body: GuestUpgradeDto) { return this.emailManagement.verifyGuestUpgrade(req.user.userId, body.otp, body.password, body.name, body.gender); }
+  @UseGuards(AuthGuard('jwt')) @Post('me/upgrade/verify') async verifyGuestUpgrade(@Request() req: any, @Body() body: GuestUpgradeDto) { const result = await this.emailManagement.verifyGuestUpgrade(req.user.userId, body.otp, body.password, body.name, body.gender); void this.history.record({ id: req.user.userId }, 'made_permanent', actorFrom(req), { details: `Guest made permanent${body.gender ? ` · gender set to ${body.gender}` : ''}` }); return result; }
   @UseGuards(AuthGuard('jwt')) @Get('me/emails') listEmails(@Request() req: any) { return this.emailManagement.list(req.user.userId); }
   @UseGuards(AuthGuard('jwt')) @Post('me/emails/change/request-old-otp') requestOldEmailOtp(@Request() req: any) { return this.emailManagement.requestOldPrimary(req.user.userId); }
   @UseGuards(AuthGuard('jwt')) @Post('me/emails/change/verify-old-otp') verifyOldEmailOtp(@Request() req: any, @Body() body: OtpDto) { return this.emailManagement.verifyOldPrimary(req.user.userId, body.otp); }
   @UseGuards(AuthGuard('jwt')) @Post('me/emails/change/request-new-otp') requestNewEmailOtp(@Request() req: any, @Body() body: EmailDto) { return this.emailManagement.requestNewPrimary(req.user.userId, body.email); }
-  @UseGuards(AuthGuard('jwt')) @Post('me/emails/change/verify-new-otp') verifyNewEmailOtp(@Request() req: any, @Body() body: OtpDto) { return this.emailManagement.verifyNewPrimary(req.user.userId, body.otp); }
+  @UseGuards(AuthGuard('jwt')) @Post('me/emails/change/verify-new-otp') verifyNewEmailOtp(@Request() req: any, @Body() body: OtpDto) { return this.emailChanged(req, this.emailManagement.verifyNewPrimary(req.user.userId, body.otp)); }
   @UseGuards(AuthGuard('jwt')) @Post('me/emails/secondary/request-otp') requestSecondaryOtp(@Request() req: any, @Body() body: EmailDto) { return this.emailManagement.requestSecondary(req.user.userId, body.email); }
   @UseGuards(AuthGuard('jwt')) @Post('me/emails/secondary/verify-otp') verifySecondaryOtp(@Request() req: any, @Body() body: OtpDto) { return this.emailManagement.verifySecondary(req.user.userId, body.otp); }
   @UseGuards(AuthGuard('jwt')) @Post('me/emails/secondary/remove/request-otp') requestRemoveSecondaryOtp(@Request() req: any, @Body() body: EmailDto) { return this.emailManagement.requestRemoveSecondary(req.user.userId, body.email); }
   @UseGuards(AuthGuard('jwt')) @Post('me/emails/secondary/remove') removeSecondary(@Request() req: any, @Body() body: EmailOtpDto) { return this.emailManagement.removeSecondary(req.user.userId, body.email, body.otp); }
-  @UseGuards(AuthGuard('jwt')) @Post('me/emails/secondary/make-primary') makePrimary(@Request() req: any, @Body() body: EmailDto) { return this.emailManagement.makePrimary(req.user.userId, body.email); }
+  @UseGuards(AuthGuard('jwt')) @Post('me/emails/secondary/make-primary') makePrimary(@Request() req: any, @Body() body: EmailDto) { return this.emailChanged(req, this.emailManagement.makePrimary(req.user.userId, body.email)); }
   @UseGuards(AuthGuard('jwt')) @Post('me/emails/recovery/request-otp') requestRecoveryOtp(@Request() req: any) { return this.emailManagement.requestRecovery(req.user.userId); }
   @UseGuards(AuthGuard('jwt')) @Post('me/emails/recovery/verify-otp') verifyRecoveryOtp(@Request() req: any, @Body() body: OtpDto) { return this.emailManagement.verifyRecovery(req.user.userId, body.otp); }
 
@@ -62,7 +70,7 @@ export class UsersController {
   @UseGuards(AuthGuard('jwt'))
   @Patch('me')
   updateMe(@Request() req: any, @Body() dto: UpdateProfileDto) {
-    return this.usersService.update(req.user.userId, dto);
+    return this.usersService.update(req.user.userId, dto, actorFrom(req));
   }
 
   @UseGuards(AuthGuard('jwt'))
@@ -129,14 +137,14 @@ export class UsersController {
   @UseGuards(AuthGuard('jwt'))
   @Patch('me/deactivate')
   deactivateMe(@Request() req: any) {
-    return this.usersService.deactivateMe(req.user.userId);
+    return this.usersService.deactivateMe(req.user.userId, actorFrom(req));
   }
 
   /** DELETE /users/me — permanently delete the currently authenticated user's account and all associated data */
   @UseGuards(AuthGuard('jwt'))
   @Delete('me')
   async deleteMe(@Request() req: any) {
-    return this.usersService.removeMe(req.user.userId);
+    return this.usersService.removeMe(req.user.userId, actorFrom(req));
   }
 
   /** POST /users/:id/view — records a real Discover profile impression. */
@@ -160,19 +168,26 @@ export class UsersController {
 
   @UseGuards(AuthGuard('jwt'))
   @Get(':id')
-  async getUser(@Param('id') id: string) {
-    return this.usersService.findById(id);
+  async getUser(@Param('id') id: string, @Request() req: any) {
+    // Full record (email, phone, location, balances) only for the owner or staff;
+    // other members get the public profile.
+    const staff = ['admin', 'super_admin', 'support', 'sales'].includes(String(req.user?.role));
+    if (staff || id === req.user?.userId) return this.usersService.findById(id);
+    return this.usersService.findProfileDetails(id, req.user.userId);
   }
 
-  @UseGuards(AuthGuard('jwt'))
+  // Editing or deleting someone else's account is staff-only (members use /users/me).
+  @UseGuards(AuthGuard('jwt'), RolesGuard)
+  @Roles('admin', 'super_admin')
   @Patch(':id')
-  update(@Param('id') id: string, @Body() body: UpdateProfileDto) {
-    return this.usersService.update(id, body);
+  update(@Param('id') id: string, @Body() body: UpdateProfileDto, @Request() req: any) {
+    return this.usersService.update(id, body, actorFrom(req));
   }
 
-  @UseGuards(AuthGuard('jwt'))
+  @UseGuards(AuthGuard('jwt'), RolesGuard)
+  @Roles('admin', 'super_admin')
   @Delete(':id')
-  remove(@Param('id') id: string) {
-    return this.usersService.remove(id);
+  remove(@Param('id') id: string, @Request() req: any) {
+    return this.usersService.remove(id, actorFrom(req));
   }
 }

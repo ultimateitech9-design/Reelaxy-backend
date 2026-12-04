@@ -12,6 +12,6 @@ export class AppConfigController {
   async config() {
     const setting = await this.settingRepo.findOne({ where: { key: 'platform_flags' } });
     const value = (setting?.value || {}) as Record<string, boolean>;
-    return { chatEmoji: value.chatEmoji ?? true };
+    return { chatEmoji: value.chatEmoji ?? true, heroVideo: value.heroVideo ?? true };
   }
 }

@@ -1,4 +1,4 @@
-import { Controller, Get, UseGuards, Request, Query, Param } from '@nestjs/common';
+import { Controller, Delete, Get, Post, UseGuards, Request, Query, Param, ParseUUIDPipe } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { DiscoveryService } from './discovery.service';
 
@@ -6,6 +6,17 @@ import { DiscoveryService } from './discovery.service';
 @UseGuards(AuthGuard('jwt'))
 export class DiscoveryController {
   constructor(private readonly discoveryService: DiscoveryService) {}
+
+  /** "Not interested": hide someone from my Discover feed. */
+  @Post('not-interested/:id')
+  notInterested(@Request() req: any, @Param('id', ParseUUIDPipe) id: string) {
+    return this.discoveryService.dismiss(req.user.userId, id);
+  }
+
+  @Delete('not-interested/:id')
+  undoNotInterested(@Request() req: any, @Param('id', ParseUUIDPipe) id: string) {
+    return this.discoveryService.undismiss(req.user.userId, id);
+  }
 
   @Get('languages')
   languages(@Request() req: any, @Query('interestedIn') interestedIn?: string) {

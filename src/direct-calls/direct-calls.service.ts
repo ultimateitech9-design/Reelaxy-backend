@@ -146,6 +146,29 @@ export class DirectCallsService {
     return { reported: true };
   }
 
+  /** Report a member from their profile (Discover ⋮ menu); goes to super-admin complaints. */
+  async reportUser(userId: string, reportedId: string, reason: string, details: string) {
+    if (!reportedId || reportedId === userId) throw new BadRequestException('Choose another member to report.');
+    const users = await this.userRepo.find({ where: { id: In([userId, reportedId]) }, select: { id: true, name: true, email: true } });
+    const reporter = users.find((user) => user.id === userId);
+    const reported = users.find((user) => user.id === reportedId);
+    if (!reported) throw new NotFoundException('Member not found.');
+    const safeReason = String(reason || 'Other').slice(0, 80);
+    await this.contactRepo.save(this.contactRepo.create({
+      name: reporter?.name || 'Reelaxy user',
+      email: reporter?.email || 'unknown@reelaxy.com',
+      subject: `Profile report: ${safeReason}`.slice(0, 255),
+      message: [
+        `Reported user: ${reported.name || 'Unknown'} (${reportedId}, ${reported.email || 'no email'})`,
+        `Reported by: ${reporter?.name || 'Unknown'} (${userId})`,
+        'Where: Discover profile',
+        `Reason: ${safeReason}`,
+        details ? `Details: ${String(details).slice(0, 2000)}` : '',
+      ].filter(Boolean).join('\n'),
+    }));
+    return { reported: true };
+  }
+
   // --- Settings -------------------------------------------------------------
 
   async settings(): Promise<DirectCallSettings> {
@@ -216,6 +239,32 @@ export class DirectCallsService {
       await manager.getRepository(Coordinator).save(coordinator);
     }
     return { userCoins, coordinatorId: coordinator?.id ?? null, coordinatorCoins, platformCoins: gross - userCoins - coordinatorCoins };
+  }
+
+  /**
+   * What this member earns as a receiver, using the same rules as revenueShare:
+   * a woman with an active coordinator gets the "with agent" share.
+   */
+  async earningTerms(userId: string) {
+    const [settings, user] = await Promise.all([
+      this.settings(),
+      this.userRepo.findOne({ where: { id: userId }, select: { id: true, createdByCoordinatorId: true } }),
+    ]);
+    if (!user) throw new NotFoundException('User not found.');
+    const coordinator = user.createdByCoordinatorId
+      ? await this.dataSource.getRepository(Coordinator).exists({ where: { id: user.createdByCoordinatorId, status: 'active' } })
+      : false;
+    const callPercent = coordinator ? settings.receiverPercent : settings.receiverWithoutCoordinatorPercent;
+    const giftPercent = coordinator ? settings.giftReceiverPercent : settings.giftReceiverWithoutCoordinatorPercent;
+    return {
+      callPercent,
+      giftPercent,
+      videoRatePerMinute: settings.videoRatePerMinute,
+      audioRatePerMinute: settings.audioRatePerMinute,
+      videoEarningPerMinute: Math.floor(settings.videoRatePerMinute * callPercent / 100),
+      audioEarningPerMinute: Math.floor(settings.audioRatePerMinute * callPercent / 100),
+      giftAmounts: settings.giftAmounts,
+    };
   }
 
   freeSecondsFor(settings: DirectCallSettings, callType: VideoCallType) {

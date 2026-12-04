@@ -15,6 +15,12 @@ export class DirectCallsController {
     return this.directCalls.summary(req.user.userId);
   }
 
+  /** The signed-in member's share of call minutes and gifts (Benefits page). */
+  @Get('earning-terms')
+  earningTerms(@Request() req: any) {
+    return this.directCalls.earningTerms(req.user.userId);
+  }
+
   /** Enable or disable all new incoming audio and video calls. */
   @Patch('preferences')
   preferences(@Request() req: any, @Body('allowDirectCalls') allowDirectCalls: boolean) {
@@ -25,6 +31,12 @@ export class DirectCallsController {
   @Post('block')
   block(@Request() req: any, @Body('userId') userId: string, @Body('scope') scope?: string) {
     return this.directCalls.blockUser(req.user.userId, userId, parseBlockScope(scope));
+  }
+
+  /** Report someone from their profile; goes to super-admin complaints. */
+  @Post('report-user')
+  reportUser(@Request() req: any, @Body() body: { userId: string; reason: string; details?: string }) {
+    return this.directCalls.reportUser(req.user.userId, String(body.userId || ''), body.reason, body.details || '');
   }
 
   /** Report someone from the call screen; goes to super-admin complaints. */

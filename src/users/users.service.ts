@@ -25,6 +25,7 @@ const normalizeTags = (tags: string[]) => {
     .filter(Boolean))];
 };
 
+import { AccountHistoryService, HistoryActor } from '../account-history/account-history.service';
 @Injectable()
 export class UsersService {
   readonly profileVisitorEvents = new EventEmitter();
@@ -41,6 +42,7 @@ export class UsersService {
     private readonly payouts: PayoutsService,
     private readonly referrals: ReferralsService,
     private readonly directCalls: DirectCallsService,
+    private readonly history: AccountHistoryService,
   ) {}
 
   serializeUser(user: User): any {
@@ -124,7 +126,7 @@ export class UsersService {
     return this.userRepo.find({ order: { createdAt: 'DESC' } });
   }
 
-  async update(id: string, data: UpdateProfileDto): Promise<any> {
+  async update(id: string, data: UpdateProfileDto, actor: HistoryActor = { type: 'user', id }): Promise<any> {
     const existingUser = await this.userRepo.findOne({ where: { id } });
     if (!existingUser) throw new NotFoundException('User not found.');
 
@@ -178,24 +180,28 @@ export class UsersService {
     }
     sanitizedData.photosVisibleToNonMatches = true;
 
+    const changed = this.history.changedFields(existingUser as any, sanitizedData);
     // Only update fields that are part of the DTO (safe update)
     await this.userRepo.update(id, sanitizedData as any);
+    if (changed.length) void this.history.record({ id, name: sanitizedData.name ?? existingUser.name, email: existingUser.email }, changed.length === 1 && changed[0] === 'photos' ? 'photos' : 'edited', actor, { fields: changed });
     // Setting a gender can complete a pending referral (the reward depends on it).
     if (sanitizedData.gender) await this.referrals.tryReward(id);
     return this.findById(id);
   }
 
-  async remove(id: string): Promise<{ message: string }> {
+  async remove(id: string, actor: HistoryActor): Promise<{ message: string }> {
     const user = await this.findById(id);
     await this.userRepo.delete(id);
+    await this.history.record({ id, name: user.name, email: user.email }, 'deleted', actor, { details: 'Account deleted' });
     return { message: `User ${user.name} deleted.` };
   }
 
-  async removeMe(id: string): Promise<{ message: string }> {
+  async removeMe(id: string, actor: HistoryActor = { type: 'user', id }): Promise<{ message: string }> {
     const user = await this.findById(id);
     
     // TypeORM ON DELETE CASCADE will handle matches and messages automatically
     await this.userRepo.delete(id);
+    await this.history.record({ id, name: user.name, email: user.email }, 'deleted', actor, { details: 'Deleted their own account' });
 
     return { message: `Your account and all associated data have been permanently deleted.` };
   }
@@ -208,7 +214,7 @@ export class UsersService {
     };
   }
 
-  async deactivateMe(id: string): Promise<{ message: string }> {
+  async deactivateMe(id: string, actor: HistoryActor = { type: 'user', id }): Promise<{ message: string }> {
     const user = await this.userRepo.findOne({ where: { id } });
     if (!user) throw new NotFoundException('User not found.');
     await this.userRepo.update(id, {
@@ -216,6 +222,7 @@ export class UsersService {
       isOnline: false,
       lastSeen: new Date(),
     });
+    void this.history.record({ id, name: user.name, email: user.email }, 'status', actor, { details: `${user.status} → deactivated` });
     return { message: 'Your account has been deactivated. Sign in again whenever you want to reactivate it.' };
   }
 

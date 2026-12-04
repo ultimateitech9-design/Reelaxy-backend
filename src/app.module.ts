@@ -29,6 +29,7 @@ import { APP_INTERCEPTOR } from '@nestjs/core';
 import { StaffActivityInterceptor } from './common/staff-activity.interceptor';
 
 import { SecurityModule } from './security/security.module';
+import { AccountHistoryModule } from './account-history/account-history.module';
 
 dotenv.config();
 
@@ -60,6 +61,7 @@ dotenv.config();
       },
     }),
     SecurityModule,
+    AccountHistoryModule,
     AuthModule,
     UsersModule,
     AdminModule,

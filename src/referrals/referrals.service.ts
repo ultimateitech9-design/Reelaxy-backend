@@ -4,7 +4,7 @@ import { randomInt } from 'crypto';
 import { DataSource, Repository } from 'typeorm';
 import { User } from '../users/user.entity';
 import { CoinTransaction } from '../users/coin-transaction.entity';
-import { hasGender, isFemaleGender } from '../common/gender';
+import { hasGender, isEarner, isFemaleGender } from '../common/gender';
 
 /** Reward for both people, decided by who joined: a woman 100, anyone else 50 (1 coin = ₹1). */
 export const REFERRAL_REWARD_FEMALE = 100;
@@ -78,7 +78,7 @@ export class ReferralsService {
 
         const coins = isFemaleGender(referee.gender) ? REFERRAL_REWARD_FEMALE : REFERRAL_REWARD_OTHER;
         for (const person of [referrer, referee]) {
-          if (isFemaleGender(person.gender) && !person.isGuest) person.earnedCoinBalance += coins;
+          if (isEarner(person)) person.earnedCoinBalance += coins;
           else person.coinBalance += coins;
         }
         referee.referralRewardedAt = new Date();

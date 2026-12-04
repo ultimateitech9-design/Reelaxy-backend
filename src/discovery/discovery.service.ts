@@ -48,10 +48,23 @@ function canonicalGender(value: string | null | undefined): string {
   return Object.entries(GENDER_ALIASES).find(([, aliases]) => aliases.includes(gender))?.[0] || gender;
 }
 
-function browsesMen(viewer: Pick<User, 'gender' | 'isGuest'> | null, interestedIn?: string): boolean {
-  const gender = canonicalGender(viewer?.gender);
-  if (gender === 'non-binary') return canonicalGender(interestedIn) === 'male';
-  return !viewer?.isGuest && gender === 'female';
+type ViewerKind = 'woman' | 'non-binary' | 'other';
+
+/** Women and non-binary members (not guests) have their own Discover; everyone else (men, guests) shares one. */
+function viewerKindOf(viewer: { gender?: string | null; isGuest?: boolean | null } | null | undefined): ViewerKind {
+  if (!viewer || viewer.isGuest) return 'other';
+  const gender = canonicalGender(viewer.gender);
+  return gender === 'female' ? 'woman' : gender === 'non-binary' ? 'non-binary' : 'other';
+}
+
+/**
+ * Who each viewer sees: men and guests see women and non-binary people; women see
+ * men (incl. guests) and non-binary people; non-binary people select either men (incl. guests) or women.
+ */
+function visibleGenderGroups(kind: ViewerKind, interestedIn?: string): string[][] {
+  if (kind === 'woman') return [GENDER_ALIASES.male, GENDER_ALIASES['non-binary']];
+  if (kind === 'non-binary') return [canonicalGender(interestedIn) === 'male' ? GENDER_ALIASES.male : GENDER_ALIASES.female];
+  return [GENDER_ALIASES.female, GENDER_ALIASES['non-binary']];
 }
 
 function defaultGenderGroups(gender: string): string[][] {
@@ -81,20 +94,35 @@ function adultGuestBirthDates() {
   return { guestMinBirthDate: toDateOnly(earliest), guestMaxBirthDate: toDateOnly(yearsAgo(DEFAULT_MIN_AGE)) };
 }
 
+import { DiscoveryDismissal } from './discovery-dismissal.entity';
 @Injectable()
 export class DiscoveryService {
   constructor(
     @InjectRepository(User)
     private readonly userRepo: Repository<User>,
     private readonly searchService: SearchService,
+    @InjectRepository(DiscoveryDismissal)
+    private readonly dismissals: Repository<DiscoveryDismissal>,
   ) {}
 
-  /**
-   * Non-binary members may select men or women. Other members retain their defaults.
-   */
+  /** "Not interested": hide this person from the member's Discover feed. */
+  async dismiss(userId: string, targetId: string) {
+    if (!targetId || targetId === userId) throw new BadRequestException('Choose another member.');
+    if (!await this.userRepo.existsBy({ id: targetId })) throw new NotFoundException('Member not found.');
+    await this.dismissals.upsert({ userId, targetId }, ['userId', 'targetId']);
+    return { hidden: true };
+  }
+
+  /** Undo "Not interested". */
+  async undismiss(userId: string, targetId: string) {
+    await this.dismissals.delete({ userId, targetId });
+    return { hidden: false };
+  }
+
+  /** Genders a member sees in Discover (see visibleGenderGroups). */
   private async discoverGendersFor(currentUserId: string, interestedIn?: string) {
     const viewer = await this.userRepo.findOne({ where: { id: currentUserId }, select: ['id', 'gender', 'isGuest'] });
-    return browsesMen(viewer, interestedIn) ? GENDER_ALIASES.male : GENDER_ALIASES.female;
+    return visibleGenderGroups(viewerKindOf(viewer), interestedIn).flat();
   }
 
   /** Languages entered by the people this member can discover, most common first. Only real data. */
@@ -215,8 +243,10 @@ export class DiscoveryService {
     // birth date, so the age filter only applies to them when they've added one.
     // Men and guest viewers can also see female guests who supplied an adult
     // birth date. The gender clause below still excludes male/unknown guests.
-    const showMen = browsesMen(currentUser, filters.interestedIn);
-    if (showMen) {
+    const viewerKind = viewerKindOf(currentUser);
+    // Include legacy guests without gender only when browsing men.
+    const seesGuests = viewerKind === 'woman' || (viewerKind === 'non-binary' && canonicalGender(filters.interestedIn) === 'male');
+    if (seesGuests) {
       query.andWhere(`((user.isGuest = 0 AND user.birthDate BETWEEN :minBirthDate AND :maxBirthDate)
         OR (user.isGuest = 1 AND (user.birthDate IS NULL OR user.birthDate BETWEEN :minBirthDate AND :maxBirthDate)))`);
     } else {
@@ -234,13 +264,14 @@ export class DiscoveryService {
       query.andWhere('user.id NOT IN (:...excludedQueueIds)', { excludedQueueIds });
     }
 
-    const genderGroups = [showMen ? GENDER_ALIASES.male : GENDER_ALIASES.female];
+    // Non-binary members choose Male/Female; other members retain their default groups.
+    const genderGroups = [visibleGenderGroups(viewerKind, filters.interestedIn).flat()];
     const visibleGenders = [...new Set(genderGroups.flat())];
     const genderRankParts = genderGroups.map((_, index) =>
       'WHEN LOWER(TRIM(user.gender)) IN (:...genderRank' + index + ') THEN ' + index,
     );
     query
-      .andWhere(showMen
+      .andWhere(seesGuests
         // Guests usually have no gender; one who set "female" is not shown to women.
         ? "(LOWER(TRIM(user.gender)) IN (:...visibleGenders) OR (user.isGuest = 1 AND (user.gender IS NULL OR TRIM(user.gender) = '')))"
         : 'LOWER(TRIM(user.gender)) IN (:...visibleGenders)', { visibleGenders })
@@ -259,6 +290,14 @@ export class DiscoveryService {
         .getQuery();
       return 'NOT EXISTS ' + relationship;
     });
+    // People marked "Not interested" leave the feed (a name search still finds them).
+    if (!filters.nameSearch) {
+      query.andWhere((qb) => 'NOT EXISTS ' + qb.subQuery()
+        .select('dismissal.targetId')
+        .from(DiscoveryDismissal, 'dismissal')
+        .where('dismissal.userId = :currentUserId AND dismissal.targetId = user.id')
+        .getQuery());
+    }
     if (filters.nameSearch) {
       for (const column of ['status', 'id'] as const) {
         query.addSelect(qb => qb.select('existing.' + column).from(MatchRelation, 'existing')
