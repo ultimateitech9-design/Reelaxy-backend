@@ -1,4 +1,4 @@
-import { isFemaleGender } from '../common/gender';
+import { isEarner } from '../common/gender';
 import { renderEmail } from '../mail/email-layout';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import * as nodemailer from 'nodemailer';
@@ -184,11 +184,11 @@ export class PayoutsService {
    * pending withdrawal; the super admin pays it manually and marks it paid,
    * or rejects it (which returns the coins).
    */
-  /** Members: only women's (non-guest) accounts can withdraw. Men and guests spend their coins. */
+  /** Members: only women's and non-binary (non-guest) accounts can withdraw. Men and guests spend their coins. */
   private async assertMemberCanWithdraw(userId: string) {
     const member = await this.dataSource.getRepository(User).findOne({ where: { id: userId }, select: ['id', 'gender', 'isGuest'] });
-    if (!member || member.isGuest || !isFemaleGender(member.gender)) {
-      throw new ForbiddenException('Withdrawals are available for women\'s accounts only. Your coins can be used for calls and gifts.');
+    if (!isEarner(member)) {
+      throw new ForbiddenException('Withdrawals are available for women\'s and non-binary accounts only. Your coins can be used for calls and gifts.');
     }
   }
 
@@ -206,11 +206,11 @@ export class PayoutsService {
         ? await manager.getRepository(Coordinator).findOne({ where: { id: ownerId }, lock: { mode: 'pessimistic_write' } })
         : await manager.getRepository(User).findOne({ where: { id: ownerId }, lock: { mode: 'pessimistic_write' } });
       if (!owner) throw new NotFoundException('Account not found.');
-      // Members: only women's (non-guest) accounts can withdraw. Men and guests spend their coins.
+      // Members: only women's and non-binary (non-guest) accounts can withdraw. Men and guests spend their coins.
       if (ownerType === 'user') {
         const member = owner as User;
-        if (member.isGuest || !isFemaleGender(member.gender)) {
-          throw new ForbiddenException('Withdrawals are available for women\'s accounts only. Your coins can be used for calls and gifts.');
+        if (!isEarner(member)) {
+          throw new ForbiddenException('Withdrawals are available for women\'s and non-binary accounts only. Your coins can be used for calls and gifts.');
         }
       }
       if (owner.earnedCoinBalance < coins) {

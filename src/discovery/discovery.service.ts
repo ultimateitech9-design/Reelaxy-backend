@@ -48,6 +48,25 @@ function canonicalGender(value: string | null | undefined): string {
   return Object.entries(GENDER_ALIASES).find(([, aliases]) => aliases.includes(gender))?.[0] || gender;
 }
 
+type ViewerKind = 'woman' | 'non-binary' | 'other';
+
+/** Women and non-binary members (not guests) have their own Discover; everyone else (men, guests) shares one. */
+function viewerKindOf(viewer: { gender?: string | null; isGuest?: boolean | null } | null | undefined): ViewerKind {
+  if (!viewer || viewer.isGuest) return 'other';
+  const gender = canonicalGender(viewer.gender);
+  return gender === 'female' ? 'woman' : gender === 'non-binary' ? 'non-binary' : 'other';
+}
+
+/**
+ * Who each viewer sees: men and guests see women and non-binary people; women see
+ * men (incl. guests) and non-binary people; non-binary people see men (incl. guests) and women.
+ */
+function visibleGenderGroups(kind: ViewerKind): string[][] {
+  if (kind === 'woman') return [GENDER_ALIASES.male, GENDER_ALIASES['non-binary']];
+  if (kind === 'non-binary') return [GENDER_ALIASES.male, GENDER_ALIASES.female];
+  return [GENDER_ALIASES.female, GENDER_ALIASES['non-binary']];
+}
+
 function defaultGenderGroups(gender: string): string[][] {
   if (gender === 'male') return [GENDER_ALIASES.female, GENDER_ALIASES.male, GENDER_ALIASES['non-binary']];
   if (gender === 'female') return [GENDER_ALIASES.male, GENDER_ALIASES.female, GENDER_ALIASES['non-binary']];
@@ -83,14 +102,10 @@ export class DiscoveryService {
     private readonly searchService: SearchService,
   ) {}
 
-  /**
-   * Who a member sees in Discover: women see men, everyone else (men, guests,
-   * others) sees women.
-   */
+  /** Genders a member sees in Discover (see visibleGenderGroups). */
   private async discoverGendersFor(currentUserId: string) {
     const viewer = await this.userRepo.findOne({ where: { id: currentUserId }, select: ['id', 'gender', 'isGuest'] });
-    // Only a real (non-guest) woman browses men; guests and everyone else browse women.
-    return !viewer?.isGuest && canonicalGender(viewer?.gender) === 'female' ? GENDER_ALIASES.male : GENDER_ALIASES.female;
+    return visibleGenderGroups(viewerKindOf(viewer)).flat();
   }
 
   /** Languages entered by the people this member can discover, most common first. Only real data. */
@@ -211,8 +226,10 @@ export class DiscoveryService {
     // birth date, so the age filter only applies to them when they've added one.
     // Men and guest viewers can also see female guests who supplied an adult
     // birth date. The gender clause below still excludes male/unknown guests.
-    const viewerIsWoman = !currentUser?.isGuest && canonicalGender(currentUser?.gender) === 'female';
-    if (viewerIsWoman) {
+    const viewerKind = viewerKindOf(currentUser);
+    // Women and non-binary viewers also see guests (guests count as men).
+    const seesGuests = viewerKind !== 'other';
+    if (seesGuests) {
       query.andWhere(`((user.isGuest = 0 AND user.birthDate BETWEEN :minBirthDate AND :maxBirthDate)
         OR (user.isGuest = 1 AND (user.birthDate IS NULL OR user.birthDate BETWEEN :minBirthDate AND :maxBirthDate)))`);
     } else {
@@ -233,15 +250,16 @@ export class DiscoveryService {
     const currentGender = canonicalGender(currentUser?.gender);
     const rawRequestedGender = String(filters.interestedIn || 'everyone').trim().toLowerCase();
     const requestedGender = rawRequestedGender === 'everyone' ? 'everyone' : canonicalGender(rawRequestedGender);
-    // Discover shows women to men and guests, and men (plus guests) to women. No gender filter in the app.
+    // Fixed per viewer (see visibleGenderGroups). No gender filter in the app.
     void requestedGender; void currentGender;
-    const genderGroups = [viewerIsWoman ? GENDER_ALIASES.male : GENDER_ALIASES.female];
+    // One group, so both visible genders rank equally and mix in the feed.
+    const genderGroups = [visibleGenderGroups(viewerKind).flat()];
     const visibleGenders = [...new Set(genderGroups.flat())];
     const genderRankParts = genderGroups.map((_, index) =>
       'WHEN LOWER(TRIM(user.gender)) IN (:...genderRank' + index + ') THEN ' + index,
     );
     query
-      .andWhere(viewerIsWoman
+      .andWhere(seesGuests
         // Guests usually have no gender; one who set "female" is not shown to women.
         ? "(LOWER(TRIM(user.gender)) IN (:...visibleGenders) OR (user.isGuest = 1 AND (user.gender IS NULL OR TRIM(user.gender) = '')))"
         : 'LOWER(TRIM(user.gender)) IN (:...visibleGenders)', { visibleGenders })
