@@ -15,6 +15,12 @@ export class DirectCallsController {
     return this.directCalls.summary(req.user.userId);
   }
 
+  /** The signed-in member's share of call minutes and gifts (Benefits page). */
+  @Get('earning-terms')
+  earningTerms(@Request() req: any) {
+    return this.directCalls.earningTerms(req.user.userId);
+  }
+
   /** Enable or disable all new incoming audio and video calls. */
   @Patch('preferences')
   preferences(@Request() req: any, @Body('allowDirectCalls') allowDirectCalls: boolean) {

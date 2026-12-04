@@ -218,6 +218,32 @@ export class DirectCallsService {
     return { userCoins, coordinatorId: coordinator?.id ?? null, coordinatorCoins, platformCoins: gross - userCoins - coordinatorCoins };
   }
 
+  /**
+   * What this member earns as a receiver, using the same rules as revenueShare:
+   * a woman with an active coordinator gets the "with agent" share.
+   */
+  async earningTerms(userId: string) {
+    const [settings, user] = await Promise.all([
+      this.settings(),
+      this.userRepo.findOne({ where: { id: userId }, select: { id: true, createdByCoordinatorId: true } }),
+    ]);
+    if (!user) throw new NotFoundException('User not found.');
+    const coordinator = user.createdByCoordinatorId
+      ? await this.dataSource.getRepository(Coordinator).exists({ where: { id: user.createdByCoordinatorId, status: 'active' } })
+      : false;
+    const callPercent = coordinator ? settings.receiverPercent : settings.receiverWithoutCoordinatorPercent;
+    const giftPercent = coordinator ? settings.giftReceiverPercent : settings.giftReceiverWithoutCoordinatorPercent;
+    return {
+      callPercent,
+      giftPercent,
+      videoRatePerMinute: settings.videoRatePerMinute,
+      audioRatePerMinute: settings.audioRatePerMinute,
+      videoEarningPerMinute: Math.floor(settings.videoRatePerMinute * callPercent / 100),
+      audioEarningPerMinute: Math.floor(settings.audioRatePerMinute * callPercent / 100),
+      giftAmounts: settings.giftAmounts,
+    };
+  }
+
   freeSecondsFor(settings: DirectCallSettings, callType: VideoCallType) {
     return callType === 'video' ? settings.freeVideoSeconds : settings.freeAudioSeconds;
   }

@@ -25,6 +25,7 @@ import { CoinTransaction } from '../users/coin-transaction.entity';
 import { VideoCall } from '../messages/video-call.entity';
 import { DEFAULT_DIRECT_CALL_SETTINGS, DirectCallSettings } from '../direct-calls/direct-calls.service';
 import { IpBlockService } from '../security/ip-block.service';
+import { AccountHistoryService, actorFrom } from '../account-history/account-history.service';
 
 export class CreatePlatformUserDto {
   @IsString()
@@ -294,6 +295,7 @@ export class PlatformApiController {
     private readonly adminAccounts: AdminAccountsService,
     private readonly paymentsService: PaymentsService,
     private readonly ipBlocks: IpBlockService,
+    private readonly history: AccountHistoryService,
   ) {}
 
   /** Sign-up and last-login IPs, how many accounts share each, and whether each is blocked. */
@@ -710,6 +712,7 @@ export class PlatformApiController {
     user.kycMatchScore = null;
     user.kycVerifiedAt = null;
     await this.userRepo.save(user);
+    void this.history.record({ id: user.id, name: user.name, email: user.email }, 'edited', actorFrom(request), { fields: ['verified badge'], details: 'Verification removed' });
     await this.audit('Users', 'Remove Verification', `Removed verification from ${user.email}`);
     return { success: true, user: { id: user.id, isVerified: false, kycMatched: false } };
   }
@@ -737,6 +740,7 @@ export class PlatformApiController {
         if (photo.length > 1500000 || (!user.photos?.includes(photo) && !/^(https?:\/\/\S+|\/[^\s]*|data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*)$/.test(photo))) throw new BadRequestException('Upload a valid JPG, PNG or WebP photo, or use a valid photo URL.');
       }
     }
+    const before = { ...user } as Record<string, unknown>;
     const primaryPhotoChanged = body.photos !== undefined && (body.photos[0] || null) !== (user.photos?.[0] || null);
     const plan = ['free', 'gold', 'platinum'].includes(String(body.plan)) ? body.plan : undefined;
     const status = ['active', 'suspended', 'banned', 'pending_verification'].includes(String(body.status)) ? body.status : undefined;
@@ -769,6 +773,7 @@ export class PlatformApiController {
     }
     const saved = await this.userRepo.save(user);
     await this.audit('Users', 'Update', `Updated user profile ${saved.email}`);
+    void this.history.record({ id: saved.id, name: saved.name, email: saved.email }, 'edited', actorFrom(request), { fields: this.history.changedFields(before, { ...saved } as Record<string, unknown>) });
     const { password: _, ...safe } = saved as any;
     return { success: true, user: safe };
   }
@@ -776,15 +781,17 @@ export class PlatformApiController {
   @Patch('users/:id/status')
   @Roles('admin', 'super_admin', 'support')
   async updateUserStatus(@Param('id') id: string, @Body('status') status: 'active' | 'suspended' | 'banned' | 'pending_verification', @Req() request: any) {
-    const actor = this.requestUser(request);
-    const allowedStatuses = actor.role === 'support' ? ['active', 'suspended'] : ['active', 'suspended', 'banned', 'pending_verification'];
+    const actor = actorFrom(request);
+    const allowedStatuses = actor.type === 'support' ? ['active', 'suspended'] : ['active', 'suspended', 'banned', 'pending_verification'];
     if (!allowedStatuses.includes(status)) throw new ForbiddenException('Support can only activate or suspend user accounts.');
 
     const user = await this.userRepo.findOne({ where: { id } });
     if (!user) throw new NotFoundException('User not found.');
+    const previousStatus = user.status;
     user.status = status;
     await this.userRepo.save(user);
     await this.audit('Users', 'Update Status', `Updated user ${user.email} status to ${status}`);
+    if (previousStatus !== status) void this.history.record({ id: user.id, name: user.name, email: user.email }, 'status', actor, { details: `${previousStatus} → ${status}` });
     return {
       success: true,
       user: {
@@ -805,8 +812,10 @@ export class PlatformApiController {
     const user = await this.userRepo.findOne({ where: { id } });
     if (!user) throw new NotFoundException('User not found.');
     if (this.requestUser(request).role === 'admin' && user.role !== 'user') throw new ForbiddenException('Only Super Admin can delete staff accounts.');
+    const snapshot = { id: user.id, name: user.name, email: user.email };
     await this.userRepo.remove(user);
     await this.audit('Users', 'Delete', `Deleted user account ${user.email}`);
+    await this.history.record(snapshot, 'deleted', actorFrom(request), { details: 'Account deleted' });
     return { success: true };
   }
 
@@ -1246,6 +1255,7 @@ export class PlatformApiController {
         matchingSystem: value.matchingSystem ?? true,
         premiumMemberships: value.premiumMemberships ?? true,
         chatEmoji: value.chatEmoji ?? true,
+        heroVideo: value.heroVideo ?? true,
       },
     };
   }
