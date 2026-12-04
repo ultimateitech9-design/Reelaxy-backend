@@ -115,22 +115,40 @@ async function run() {
       const forcedMen = await discovery.getSuggestions(viewer.id, { ...filters, interestedIn: 'male', limit: 24 });
       assert.deepEqual(forcedMen.items.map(profile => profile.id).sort(), expected, 'Male and guest viewer defaults cannot be overridden with this filter');
     }
-    // A full feed of permanent profiles with GPS must not bury a newly joined
-    // guest who has neither a DOB, photo nor coordinates.
+    // Real query + cursor pagination: online first, then nearest distance,
+    // without a guest penalty or a recency override.
+    const rankingProfession = 'Ranking ' + randomUUID();
     await repository.update(woman.id, { locationLatitude: 28.6, locationLongitude: 77.2 });
-    for (let index = 0; index < 8; index++) await make('Guest ranking permanent ' + index, {
-      isGuest: false, birthDate: new Date('1995-01-01'), locationLatitude: 28.6, locationLongitude: 77.2,
-      createdAt: new Date('2090-01-01T00:00:00Z'),
-    });
-    const newGuest = await make('Guest ranking new arrival', { createdAt: new Date('2091-01-01T00:00:00Z') });
-    const firstPage = await discovery.getSuggestions(woman.id, { queue: true, limit: 4 });
-    assert.equal(firstPage.items[0].id, newGuest.id, 'Female Discover must show a newly joined male guest before older permanent accounts with GPS');
+    await repository.update(nonBinary.id, { locationLatitude: 28.6, locationLongitude: 77.2 });
+    const rankingProfile = (name, extra = {}) => make(name, { profession: rankingProfession, locationLatitude: 28.61, locationLongitude: 77.2, ...extra });
+    const onlineNear = await rankingProfile('Online nearby guest', { isOnline: true });
+    const onlineFar = await rankingProfile('Online distant member', { isOnline: true, isGuest: false, birthDate: new Date('1995-01-01'), locationLatitude: 30 });
+    const onlineUnknown = await rankingProfile('Online guest without GPS', { isOnline: true, locationLatitude: null, locationLongitude: null });
+    const offlineNear = await rankingProfile('Offline nearby member', { isGuest: false, birthDate: new Date('1995-01-01') });
+    const hiddenOnline = await rankingProfile('Hidden online status guest', { isOnline: true, showOnlineStatus: false, locationLatitude: 28.62 });
+    const offlineFar = await rankingProfile('Offline distant guest', { locationLatitude: 29 });
+    const offlineUnknown = await rankingProfile('Newest offline guest without GPS', { locationLatitude: null, locationLongitude: null, createdAt: new Date('2091-01-01T00:00:00Z') });
+    const expectedRanking = [onlineNear, onlineFar, onlineUnknown, offlineNear, hiddenOnline, offlineFar, offlineUnknown].map(profile => profile.id);
     const applyDeclaration = parsed.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === 'applyFilters');
     const applyJs = ts.transpileModule(applyDeclaration.getText(parsed), { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
     const applyFrontend = new Function('matchesNonDistanceFilters', 'getProfileDistanceKm', applyJs + '\nreturn applyFilters;')(frontendFilter, profile => profile.distanceKm ?? null);
-    const frontendResult = applyFrontend(firstPage.items, { ageMin: 18, ageMax: 90, maxDistance: 10000, interests: [], goals: [] });
-    assert.equal(frontendResult[0].id, newGuest.id, 'Frontend must retain the server rank instead of pushing unknown-distance guests to the end');
-    console.log('PASS: new male guest appears on the first female Discover page despite older permanent profiles with GPS; frontend preserves server ranking.');
+    for (const viewer of [woman, nonBinary]) {
+      const ordered = [];
+      let rankingCursor;
+      do {
+        const page = await discovery.getSuggestions(viewer.id, { queue: true, limit: 2, professions: [rankingProfession], interestedIn: 'male', cursor: rankingCursor });
+        ordered.push(...page.items); rankingCursor = page.nextCursor;
+      } while (rankingCursor);
+      assert.deepEqual(ordered.map(profile => profile.id), expectedRanking, 'Online status must rank first, then distance within each group, consistently across cursor pages');
+      assert.equal(ordered.find(profile => profile.id === hiddenOnline.id).isOnline, false, 'Private online status must not be disclosed by ordering');
+      const frontendResult = applyFrontend(ordered, { ageMin: 18, ageMax: 90, maxDistance: 10000, interests: [], goals: [] });
+      assert.deepEqual(frontendResult.map(profile => profile.id), expectedRanking, 'Frontend must preserve online-first and distance ordering');
+      for (const presence of ['online', 'offline']) {
+        const page = await discovery.getSuggestions(viewer.id, { queue: true, limit: 24, professions: [rankingProfession], interestedIn: 'male', presence });
+        assert.deepEqual(page.items.map(profile => profile.id), expectedRanking.slice(presence === 'online' ? 0 : 3, presence === 'online' ? 3 : undefined));
+      }
+    }
+    console.log('PASS: online first, then distance for guests and permanent profiles; missing GPS, private online status, cursor pagination, presence filters and frontend order verified.');
     console.log('PASS: female Discover and compact search return active guests; real page filter keeps unknown-age guest cards.');
     console.log('PASS: only Non-binary viewers can select Male/Female; cards, search, defaults, profession options and visibility restrictions verified.');
     console.log('PASS: male and guest viewers see adult female guest profiles in Discover and compact search, including profession/language options.');

@@ -385,6 +385,7 @@ export class DiscoveryService {
 
     if (!(filters.search && filters.search.trim())) {
       query
+        .addSelect('CASE WHEN user.isOnline = 1 AND user.showOnlineStatus = 1 THEN 0 ELSE 1 END', 'onlineScore')
         .addSelect(
           filters.goals?.length
             ? 'CASE WHEN user.relationshipGoal IN (:...preferredGoals) THEN 0 ELSE 1 END'
@@ -407,14 +408,13 @@ export class DiscoveryService {
           currentReligion: currentUser?.religion || '',
           ...(filters.goals?.length ? { preferredGoals: filters.goals } : {}),
         })
-        .orderBy('genderPreferenceScore', 'ASC')
-        .addOrderBy('relationshipGoalScore', 'ASC');
-      // Guests can join without a location or photo. When browsing men, show
-      // recent accounts before distance so a new guest is not buried behind
-      // every permanent member with GPS coordinates.
-      if (seesGuests) query.addOrderBy('user.createdAt', 'DESC');
-      query.addOrderBy('locationMissingScore', 'ASC')
+        // Shared ordering for guests and permanent members: online first,
+        // then nearest within each status group. Unknown distances come last.
+        .orderBy('onlineScore', 'ASC')
+        .addOrderBy('locationMissingScore', 'ASC')
         .addOrderBy('distanceScore', 'ASC')
+        .addOrderBy('genderPreferenceScore', 'ASC')
+        .addOrderBy('relationshipGoalScore', 'ASC')
         .addOrderBy('cityScore', 'DESC')
         .addOrderBy('religionScore', 'DESC')
         .addOrderBy('user.createdAt', 'DESC')
