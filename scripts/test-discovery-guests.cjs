@@ -23,6 +23,7 @@ async function run() {
     const woman = await make('Discovery viewer', { isGuest: false, gender: 'female', birthDate: new Date('1995-01-01') });
     const man = await make('Discovery viewer male', { isGuest: false, birthDate: new Date('1995-01-01') });
     const guestViewer = await make('Discovery guest viewer', { gender: null });
+    const nonBinary = await make('Discovery non-binary viewer', { gender: 'non-binary', isGuest: false, birthDate: new Date('1995-01-01') });
     const prefix = 'GuestRegression ' + randomUUID().slice(0, 8);
     const eligible = [await make(prefix + ' Male Guest'), await make(prefix + ' Legacy Guest', { gender: null }), await make(prefix + ' Adult Guest', { birthDate: new Date('1995-01-01') })];
     await make(prefix + ' Inactive', { status: 'deactivated' });
@@ -35,11 +36,12 @@ async function run() {
     await make(prefix + ' Inactive Female Guest', { gender: 'female', status: 'deactivated', birthDate: new Date('1995-01-01') });
     await make(prefix + ' Older Female Guest', { gender: 'female', birthDate: new Date('1900-01-01') });
     const blockedFemale = await make(prefix + ' Blocked Female Guest', { gender: 'female', birthDate: new Date('1995-01-01') });
-    for (const viewer of [man, guestViewer]) await runner.manager.getRepository(MatchRelation).save({ senderId: viewer.id, receiverId: blockedFemale.id, status: 'BLOCKED' });
+    for (const viewer of [man, guestViewer, nonBinary]) await runner.manager.getRepository(MatchRelation).save({ senderId: viewer.id, receiverId: blockedFemale.id, status: 'BLOCKED' });
     await make(prefix + ' Underage', { birthDate: new Date('2015-01-01') });
     await make(prefix + ' Incomplete Member', { isGuest: false });
     const blocked = await make(prefix + ' Blocked');
     await runner.manager.getRepository(MatchRelation).save({ senderId: woman.id, receiverId: blocked.id, status: 'BLOCKED' });
+    await runner.manager.getRepository(MatchRelation).save({ senderId: nonBinary.id, receiverId: blocked.id, status: 'BLOCKED' });
     const discovery = new DiscoveryService(repository, { searchUserIds: async () => null });
     const filters = { search: prefix, ageMin: 18, ageMax: 90, queue: true, limit: 2 };
     const found = [];
@@ -64,6 +66,21 @@ async function run() {
     assert(compact.items.every(profile => profile.isGuest === true));
     const verified = await discovery.getSuggestions(woman.id, { ...filters, verifiedOnly: true });
     assert.equal(verified.items.length, 0, 'Guest visibility must not bypass Verified only');
+    for (const [interestedIn, expected] of [
+      ['male', eligible.map(profile => profile.id)],
+      ['female', [adultFemale.id, aliasFemale.id, registeredFemale.id]],
+      [undefined, [adultFemale.id, aliasFemale.id, registeredFemale.id]],
+      ['everyone', [adultFemale.id, aliasFemale.id, registeredFemale.id]],
+    ]) {
+      for (const compact of [false, true]) {
+        const result = await discovery.getSuggestions(nonBinary.id, { ...filters, interestedIn, limit: 24, compact, nameSearch: compact });
+        assert.deepEqual(result.items.map(profile => profile.id).sort(), [...expected].sort(), 'Non-binary preference must apply to cards and search, preserving blocks and age limits');
+      }
+    }
+    assert((await discovery.professionOptions(nonBinary.id, 'female')).professions.some(option => option.name === guestProfession));
+    assert(!(await discovery.professionOptions(nonBinary.id, 'male')).professions.some(option => option.name === guestProfession));
+    const forcedWomen = await discovery.getSuggestions(woman.id, { ...filters, interestedIn: 'female', limit: 24 });
+    assert.deepEqual(forcedWomen.items.map(profile => profile.id).sort(), eligible.map(profile => profile.id).sort(), 'Female viewer defaults cannot be overridden with this filter');
     for (const viewer of [man, guestViewer]) {
       const expected = [adultFemale.id, aliasFemale.id, registeredFemale.id].sort();
       const result = await discovery.getSuggestions(viewer.id, { ...filters, limit: 24 });
@@ -82,8 +99,11 @@ async function run() {
       assert((await discovery.professionOptions(viewer.id)).professions.some(option => option.name === guestProfession));
       assert((await discovery.languageOptions(viewer.id)).languages.some(option => option.name === 'Hindi'));
       assert.equal((await repository.findOneByOrFail({ id: adultFemale.id })).isGuest, true, 'Visibility must not convert a guest into a registered account');
+      const forcedMen = await discovery.getSuggestions(viewer.id, { ...filters, interestedIn: 'male', limit: 24 });
+      assert.deepEqual(forcedMen.items.map(profile => profile.id).sort(), expected, 'Male and guest viewer defaults cannot be overridden with this filter');
     }
     console.log('PASS: female Discover and compact search return active guests; real page filter keeps unknown-age guest cards.');
+    console.log('PASS: only Non-binary viewers can select Male/Female; cards, search, defaults, profession options and visibility restrictions verified.');
     console.log('PASS: male and guest viewers see adult female guest profiles in Discover and compact search, including profession/language options.');
     console.log('PASS: gender aliases, blocks, inactive/underage/unknown-age/over-90 exclusions, age/profession/online/verified filters, pagination; guest account status preserved.');
   } finally {

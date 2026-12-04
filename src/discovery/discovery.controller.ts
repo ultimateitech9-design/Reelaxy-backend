@@ -8,13 +8,13 @@ export class DiscoveryController {
   constructor(private readonly discoveryService: DiscoveryService) {}
 
   @Get('languages')
-  languages(@Request() req: any) {
-    return this.discoveryService.languageOptions(req.user.userId);
+  languages(@Request() req: any, @Query('interestedIn') interestedIn?: string) {
+    return this.discoveryService.languageOptions(req.user.userId, interestedIn);
   }
 
   @Get('professions')
-  professions(@Request() req: any) {
-    return this.discoveryService.professionOptions(req.user.userId);
+  professions(@Request() req: any, @Query('interestedIn') interestedIn?: string) {
+    return this.discoveryService.professionOptions(req.user.userId, interestedIn);
   }
 
   @Get('search')
