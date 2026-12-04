@@ -146,6 +146,29 @@ export class DirectCallsService {
     return { reported: true };
   }
 
+  /** Report a member from their profile (Discover ⋮ menu); goes to super-admin complaints. */
+  async reportUser(userId: string, reportedId: string, reason: string, details: string) {
+    if (!reportedId || reportedId === userId) throw new BadRequestException('Choose another member to report.');
+    const users = await this.userRepo.find({ where: { id: In([userId, reportedId]) }, select: { id: true, name: true, email: true } });
+    const reporter = users.find((user) => user.id === userId);
+    const reported = users.find((user) => user.id === reportedId);
+    if (!reported) throw new NotFoundException('Member not found.');
+    const safeReason = String(reason || 'Other').slice(0, 80);
+    await this.contactRepo.save(this.contactRepo.create({
+      name: reporter?.name || 'Reelaxy user',
+      email: reporter?.email || 'unknown@reelaxy.com',
+      subject: `Profile report: ${safeReason}`.slice(0, 255),
+      message: [
+        `Reported user: ${reported.name || 'Unknown'} (${reportedId}, ${reported.email || 'no email'})`,
+        `Reported by: ${reporter?.name || 'Unknown'} (${userId})`,
+        'Where: Discover profile',
+        `Reason: ${safeReason}`,
+        details ? `Details: ${String(details).slice(0, 2000)}` : '',
+      ].filter(Boolean).join('\n'),
+    }));
+    return { reported: true };
+  }
+
   // --- Settings -------------------------------------------------------------
 
   async settings(): Promise<DirectCallSettings> {

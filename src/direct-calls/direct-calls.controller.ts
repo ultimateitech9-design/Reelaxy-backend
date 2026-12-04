@@ -33,6 +33,12 @@ export class DirectCallsController {
     return this.directCalls.blockUser(req.user.userId, userId, parseBlockScope(scope));
   }
 
+  /** Report someone from their profile; goes to super-admin complaints. */
+  @Post('report-user')
+  reportUser(@Request() req: any, @Body() body: { userId: string; reason: string; details?: string }) {
+    return this.directCalls.reportUser(req.user.userId, String(body.userId || ''), body.reason, body.details || '');
+  }
+
   /** Report someone from the call screen; goes to super-admin complaints. */
   @Post('report')
   report(@Request() req: any, @Body() body: { callId: string; reason: string; details?: string }) {

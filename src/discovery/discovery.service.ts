@@ -94,13 +94,30 @@ function adultGuestBirthDates() {
   return { guestMinBirthDate: toDateOnly(earliest), guestMaxBirthDate: toDateOnly(yearsAgo(DEFAULT_MIN_AGE)) };
 }
 
+import { DiscoveryDismissal } from './discovery-dismissal.entity';
 @Injectable()
 export class DiscoveryService {
   constructor(
     @InjectRepository(User)
     private readonly userRepo: Repository<User>,
     private readonly searchService: SearchService,
+    @InjectRepository(DiscoveryDismissal)
+    private readonly dismissals: Repository<DiscoveryDismissal>,
   ) {}
+
+  /** "Not interested": hide this person from the member's Discover feed. */
+  async dismiss(userId: string, targetId: string) {
+    if (!targetId || targetId === userId) throw new BadRequestException('Choose another member.');
+    if (!await this.userRepo.existsBy({ id: targetId })) throw new NotFoundException('Member not found.');
+    await this.dismissals.upsert({ userId, targetId }, ['userId', 'targetId']);
+    return { hidden: true };
+  }
+
+  /** Undo "Not interested". */
+  async undismiss(userId: string, targetId: string) {
+    await this.dismissals.delete({ userId, targetId });
+    return { hidden: false };
+  }
 
   /** Genders a member sees in Discover (see visibleGenderGroups). */
   private async discoverGendersFor(currentUserId: string) {
@@ -278,6 +295,14 @@ export class DiscoveryService {
         .getQuery();
       return 'NOT EXISTS ' + relationship;
     });
+    // People marked "Not interested" leave the feed (a name search still finds them).
+    if (!filters.nameSearch) {
+      query.andWhere((qb) => 'NOT EXISTS ' + qb.subQuery()
+        .select('dismissal.targetId')
+        .from(DiscoveryDismissal, 'dismissal')
+        .where('dismissal.userId = :currentUserId AND dismissal.targetId = user.id')
+        .getQuery());
+    }
     if (filters.nameSearch) {
       for (const column of ['status', 'id'] as const) {
         query.addSelect(qb => qb.select('existing.' + column).from(MatchRelation, 'existing')
