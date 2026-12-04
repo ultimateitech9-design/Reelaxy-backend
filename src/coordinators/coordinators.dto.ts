@@ -19,9 +19,12 @@ export class CoordinatorResetDto extends CoordinatorLoginDto {
 export class CoordinatorUserDto extends CoordinatorLoginDto {
   @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString() @MinLength(2) @MaxLength(150) name: string;
-  @IsDateString({ strict: true }) birthDate: string;
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() || undefined : value)
+  @IsOptional() @IsDateString({ strict: true }) birthDate?: string;
+  @Transform(({ value }) => typeof value === 'string' ? value.trim().toLowerCase() || undefined : value)
   @IsIn(['male', 'female', 'non-binary', 'prefer-not']) gender: string;
-  @IsString() @MinLength(2) @MaxLength(150) city: string;
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() || undefined : value)
+  @IsOptional() @IsString() @MinLength(2) @MaxLength(150) city?: string;
   @IsOptional() @IsString() @MaxLength(30) phone?: string;
   @IsOptional() @IsString() @MaxLength(150) profession?: string;
   @IsOptional() @IsString() @MaxLength(500) bio?: string;
@@ -29,7 +32,7 @@ export class CoordinatorUserDto extends CoordinatorLoginDto {
   @IsOptional() @IsArray() @ArrayMaxSize(5) @IsString({ each: true }) @MaxLength(1500000, { each: true }) photos?: string[];
 }
 export class CoordinatorBulkUsersDto {
-  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(25)
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(100)
   @ValidateNested({ each: true }) @Type(() => CoordinatorUserDto) users: CoordinatorUserDto[];
   @IsBoolean() consentConfirmed: boolean;
 }

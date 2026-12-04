@@ -282,17 +282,19 @@ export class CoordinatorsService {
     const emails = dto.users.map(user => user.email);
     if (new Set(emails).size !== emails.length) throw new BadRequestException('Each user must have a different email address.');
     for (const user of dto.users) {
-      const birth = new Date(user.birthDate);
-      const today = new Date();
-      let age = today.getUTCFullYear() - birth.getUTCFullYear();
-      if (today.getUTCMonth() < birth.getUTCMonth() || (today.getUTCMonth() === birth.getUTCMonth() && today.getUTCDate() < birth.getUTCDate())) age--;
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(user.birthDate) || !Number.isFinite(age) || age < 18 || age > 90) throw new BadRequestException(`${user.name}: users must be between 18 and 90 years old.`);
+      if (user.birthDate) {
+        const birth = new Date(user.birthDate);
+        const today = new Date();
+        let age = today.getUTCFullYear() - birth.getUTCFullYear();
+        if (today.getUTCMonth() < birth.getUTCMonth() || (today.getUTCMonth() === birth.getUTCMonth() && today.getUTCDate() < birth.getUTCDate())) age--;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(user.birthDate) || !Number.isFinite(age) || birth.toISOString().slice(0, 10) !== user.birthDate || age < 18 || age > 90) throw new BadRequestException(`${user.name}: users must be between 18 and 90 years old.`);
+      }
       for (const photo of user.photos || []) {
         if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/.test(photo)) throw new BadRequestException(`${user.name}: upload a JPG, PNG or WebP photo.`);
       }
     }
     const prepared = [];
-    for (const user of dto.users) prepared.push({ ...user, spokenLanguages: normalizeLanguages(user.spokenLanguages), photos: user.photos || [], photosVisibleToNonMatches: true, password: await bcrypt.hash(user.password, 12), createdByCoordinatorId: coordinatorId, role: 'user' as const, status: 'active' as const, onboardingCompleted: false, isVerified: false });
+    for (const user of dto.users) prepared.push({ ...user, birthDate: user.birthDate || null, gender: user.gender || null, city: user.city || null, spokenLanguages: normalizeLanguages(user.spokenLanguages), photos: user.photos || [], photosVisibleToNonMatches: true, password: await bcrypt.hash(user.password, 12), createdByCoordinatorId: coordinatorId, role: 'user' as const, status: 'active' as const, onboardingCompleted: false, isVerified: false });
     const result = await this.writeConflict(() => this.db.transaction(async manager => {
       const coordinator = await manager.findOne(Coordinator, { where: { id: coordinatorId }, lock: { mode: 'pessimistic_write' } });
       if (!coordinator || coordinator.status !== 'active') throw new UnauthorizedException('This coordinator account is not active.');
@@ -322,7 +324,7 @@ export class CoordinatorsService {
     const page = ranked.entities;
     const ids = page.slice(0, 5).map(user => user.id);
     const records = ids.length ? await this.users.createQueryBuilder('user')
-      .select(['user.id', 'user.name', 'user.email', 'user.phone', 'user.birthDate', 'user.gender', 'user.city', 'user.profession', 'user.bio', 'user.photos', 'user.status', 'user.createdAt', 'user.onboardingCompleted', 'user.coordinatorEmailChangedAt'])
+      .select(['user.id', 'user.name', 'user.email', 'user.phone', 'user.birthDate', 'user.gender', 'user.city', 'user.profession', 'user.bio', 'user.photos', 'user.spokenLanguages', 'user.status', 'user.createdAt', 'user.onboardingCompleted', 'user.coordinatorEmailChangedAt'])
       .where('user.id IN (:...ids) AND user.createdByCoordinatorId = :coordinatorId AND user.role = :role', { ids, coordinatorId, role: 'user' }).getMany() : [];
     const byId = new Map(records.map(user => [user.id, user]));
     const users = ids.map(id => byId.get(id)).filter((user): user is User => Boolean(user));
