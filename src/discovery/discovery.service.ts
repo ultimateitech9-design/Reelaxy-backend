@@ -275,9 +275,7 @@ export class DiscoveryService {
         // Guests usually have no gender; one who set "female" is not shown to women.
         ? "(LOWER(TRIM(user.gender)) IN (:...visibleGenders) OR (user.isGuest = 1 AND (user.gender IS NULL OR TRIM(user.gender) = '')))"
         : 'LOWER(TRIM(user.gender)) IN (:...visibleGenders)', { visibleGenders })
-      .addSelect('CASE ' + genderRankParts.join(' ') + ' ELSE ' + genderGroups.length + ' END', 'genderPreferenceScore')
-      // Numeric sort key (keyset cursors need a selected alias, not a raw column).
-      .addSelect('CASE WHEN user.isGuest = 1 THEN 1 ELSE 0 END', 'guestScore');
+      .addSelect('CASE ' + genderRankParts.join(' ') + ' ELSE ' + genderGroups.length + ' END', 'genderPreferenceScore');
     genderGroups.forEach((group, index) => query.setParameter('genderRank' + index, group));
 
     query.andWhere((qb) => {
@@ -327,8 +325,6 @@ export class DiscoveryService {
         searchIds.forEach((id, index) => query.setParameter(`rank${index}`, id));
         query
           .orderBy('genderPreferenceScore', 'ASC')
-          // Real profiles before guests (guests have no photos or details).
-          .addOrderBy('guestScore', 'ASC')
           .addOrderBy(`CASE user.id ${rankSql} ELSE ${searchIds.length} END`, 'ASC');
       } else {
         query.andWhere('(LOWER(user.name) LIKE :search OR LOWER(user.city) LIKE :search OR LOWER(user.profession) LIKE :search)', {
@@ -412,10 +408,12 @@ export class DiscoveryService {
           ...(filters.goals?.length ? { preferredGoals: filters.goals } : {}),
         })
         .orderBy('genderPreferenceScore', 'ASC')
-          // Real profiles before guests (guests have no photos or details).
-          .addOrderBy('guestScore', 'ASC')
-        .addOrderBy('relationshipGoalScore', 'ASC')
-        .addOrderBy('locationMissingScore', 'ASC')
+        .addOrderBy('relationshipGoalScore', 'ASC');
+      // Guests can join without a location or photo. When browsing men, show
+      // recent accounts before distance so a new guest is not buried behind
+      // every permanent member with GPS coordinates.
+      if (seesGuests) query.addOrderBy('user.createdAt', 'DESC');
+      query.addOrderBy('locationMissingScore', 'ASC')
         .addOrderBy('distanceScore', 'ASC')
         .addOrderBy('cityScore', 'DESC')
         .addOrderBy('religionScore', 'DESC')

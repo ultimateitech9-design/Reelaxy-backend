@@ -115,6 +115,22 @@ async function run() {
       const forcedMen = await discovery.getSuggestions(viewer.id, { ...filters, interestedIn: 'male', limit: 24 });
       assert.deepEqual(forcedMen.items.map(profile => profile.id).sort(), expected, 'Male and guest viewer defaults cannot be overridden with this filter');
     }
+    // A full feed of permanent profiles with GPS must not bury a newly joined
+    // guest who has neither a DOB, photo nor coordinates.
+    await repository.update(woman.id, { locationLatitude: 28.6, locationLongitude: 77.2 });
+    for (let index = 0; index < 8; index++) await make('Guest ranking permanent ' + index, {
+      isGuest: false, birthDate: new Date('1995-01-01'), locationLatitude: 28.6, locationLongitude: 77.2,
+      createdAt: new Date('2090-01-01T00:00:00Z'),
+    });
+    const newGuest = await make('Guest ranking new arrival', { createdAt: new Date('2091-01-01T00:00:00Z') });
+    const firstPage = await discovery.getSuggestions(woman.id, { queue: true, limit: 4 });
+    assert.equal(firstPage.items[0].id, newGuest.id, 'Female Discover must show a newly joined male guest before older permanent accounts with GPS');
+    const applyDeclaration = parsed.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === 'applyFilters');
+    const applyJs = ts.transpileModule(applyDeclaration.getText(parsed), { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
+    const applyFrontend = new Function('matchesNonDistanceFilters', 'getProfileDistanceKm', applyJs + '\nreturn applyFilters;')(frontendFilter, profile => profile.distanceKm ?? null);
+    const frontendResult = applyFrontend(firstPage.items, { ageMin: 18, ageMax: 90, maxDistance: 10000, interests: [], goals: [] });
+    assert.equal(frontendResult[0].id, newGuest.id, 'Frontend must retain the server rank instead of pushing unknown-distance guests to the end');
+    console.log('PASS: new male guest appears on the first female Discover page despite older permanent profiles with GPS; frontend preserves server ranking.');
     console.log('PASS: female Discover and compact search return active guests; real page filter keeps unknown-age guest cards.');
     console.log('PASS: only Non-binary viewers can select Male/Female; cards, search, defaults, profession options and visibility restrictions verified.');
     console.log('PASS: male and guest viewers see adult female guest profiles in Discover and compact search, including profession/language options.');
