@@ -10,6 +10,7 @@ import { PayoutsService } from '../payouts/payouts.service';
 import { Coordinator } from '../coordinators/coordinator.entity';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, MoreThanOrEqual, Repository } from 'typeorm';
+import { isEarner } from '../common/gender';
 import { User } from './user.entity';
 import { MatchRelation, MatchStatus } from '../matches/match.entity';
 import { ProfileView } from './profile-view.entity';
@@ -520,17 +521,20 @@ export class UsersService {
    * or requested (unpaid and cancelled checkouts included), signed from their side.
    */
   async getUserCoinTransactions(userId: string) {
-    const member = await this.userRepo.findOne({ where: { id: userId }, select: ['id', 'name', 'email', 'coinBalance', 'earnedCoinBalance'] });
+    const member = await this.userRepo.findOne({ where: { id: userId }, select: ['id', 'name', 'email', 'gender', 'isGuest', 'coinBalance', 'earnedCoinBalance'] });
     if (!member) throw new NotFoundException('User not found.');
     const rows = await this.coinTransactionRepo.createQueryBuilder('tx')
       .where('(tx.userId = :userId OR tx.senderId = :userId OR tx.receiverId = :userId)', { userId })
+      // A referral writes one row for each side; only this member's own row belongs here.
+      .andWhere("(tx.type <> 'referral' OR tx.userId = :userId)", { userId })
       .orderBy('tx.createdAt', 'DESC')
       .take(500)
       .getMany();
     const otherIds = [...new Set(rows.map((row) => (row.senderId === userId ? row.receiverId : row.senderId)).filter((id): id is string => Boolean(id) && id !== userId))];
     const others = otherIds.length ? await this.userRepo.find({ select: ['id', 'name', 'email'], where: { id: In(otherIds) } }) : [];
     const otherById = new Map(others.map((other) => [other.id, { id: other.id, name: other.name, email: other.email }]));
-    const summary = { rechargedPaise: 0, rechargedCoins: 0, spentCoins: 0, earnedCoins: 0, withdrawnCoins: 0, giftedByAdminCoins: 0 };
+    const summary = { rechargedPaise: 0, rechargedCoins: 0, spentCoins: 0, earnedCoins: 0, withdrawnCoins: 0, giftedByAdminCoins: 0, referralCoins: 0 };
+    const bonusWallet: 'coins' | 'earnings' = isEarner(member) ? 'earnings' : 'coins';
     const transactions = rows.map((tx) => {
       const sent = tx.senderId === userId;
       const settled = tx.status === 'completed';
@@ -545,6 +549,11 @@ export class UsersService {
           coins = tx.userCoins || tx.grossCoins; wallet = 'coins';
           if (settled) summary.giftedByAdminCoins += coins;
           break;
+        case 'referral':
+          // Bonus paid by the platform: always a credit.
+          coins = tx.userCoins || tx.grossCoins; wallet = bonusWallet;
+          if (settled) summary.referralCoins += coins;
+          break;
         case 'withdrawal':
           coins = -tx.grossCoins; wallet = 'earnings';
           if (tx.status === 'completed' || tx.status === 'pending') summary.withdrawnCoins += tx.grossCoins;
@@ -558,7 +567,7 @@ export class UsersService {
           coins = -tx.grossCoins; wallet = 'coins';
           if (settled) summary.spentCoins += tx.grossCoins;
       }
-      const otherId = sent ? tx.receiverId : tx.senderId;
+      const otherId = tx.type === 'referral' ? (tx.senderId === userId ? tx.receiverId : tx.senderId) : sent ? tx.receiverId : tx.senderId;
       return {
         id: tx.id,
         type: tx.type,

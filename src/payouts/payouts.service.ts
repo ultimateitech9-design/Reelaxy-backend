@@ -275,9 +275,13 @@ export class PayoutsService {
    * withdrawals negative. 'wallet' says which balance it affected.
    */
   async walletHistory(userId: string, limit = 50) {
+    const owner = await this.dataSource.getRepository(User).findOne({ where: { id: userId }, select: ['id', 'gender', 'isGuest'] });
+    const bonusWallet: 'coins' | 'earnings' = owner && isEarner(owner) ? 'earnings' : 'coins';
     const rows = await this.dataSource.getRepository(CoinTransaction).createQueryBuilder('tx')
       .where('(tx.userId = :userId OR tx.senderId = :userId OR tx.receiverId = :userId)', { userId })
       .andWhere("NOT (tx.type = 'recharge' AND tx.status <> 'completed')")
+      // A referral writes one row for each side; only the user's own row belongs here.
+      .andWhere("(tx.type <> 'referral' OR tx.userId = :userId)", { userId })
       .orderBy('tx.createdAt', 'DESC')
       .take(limit)
       .getMany();
@@ -289,6 +293,7 @@ export class PayoutsService {
       switch (tx.type) {
         case 'recharge': coins = tx.grossCoins; wallet = 'coins'; break;
         case 'admin_credit': coins = tx.userCoins || tx.grossCoins; wallet = 'coins'; break;
+        case 'referral': coins = tx.userCoins || tx.grossCoins; wallet = bonusWallet; break;
         case 'withdrawal': coins = tx.status === 'cancelled' || tx.status === 'rejected' ? 0 : -tx.grossCoins; wallet = 'earnings'; break;
         case 'gift':
         case 'call': coins = sent ? -tx.grossCoins : tx.userCoins; wallet = sent ? 'coins' : 'earnings'; break;
