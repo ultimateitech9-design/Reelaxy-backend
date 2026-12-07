@@ -9,7 +9,7 @@ import { CoinTransaction } from '../users/coin-transaction.entity';
 import { MatchRelation, MatchStatus } from '../matches/match.entity';
 import { PlatformSetting } from '../platform/platform-setting.entity';
 import { VideoCall, VideoCallType } from '../messages/video-call.entity';
-import { dayStart, monthStartIndia } from '../plans/plan-entitlements';
+import { monthStartIndia } from '../plans/plan-entitlements';
 import { Contact } from '../support/contact.entity';
 import { EventEmitter } from 'node:events';
 
@@ -27,8 +27,6 @@ export type DirectCallSettings = {
   receiverPercent: number;
   coordinatorPercent: number;
   receiverWithoutCoordinatorPercent: number;
-  /** Direct calls one caller may start to the same person per day (spam guard). */
-  maxCallsPerReceiverPerDay: number;
   /** Coin packs offered in the upgrade popup (1 coin = ₹1). */
   packs: number[];
   /** Gifts that can be sent during a call (coins) and the receiver's share of them. */
@@ -51,7 +49,6 @@ export const DEFAULT_DIRECT_CALL_SETTINGS: DirectCallSettings = {
   receiverPercent: 50,
   coordinatorPercent: 10,
   receiverWithoutCoordinatorPercent: 60,
-  maxCallsPerReceiverPerDay: 5,
   packs: [299, 499, 999],
   giftAmounts: [100, 250, 500, 1000],
   giftReceiverPercent: 70,
@@ -195,7 +192,6 @@ export class DirectCallsService {
       receiverPercent: wholeNumber(input.receiverPercent ?? current.receiverPercent, 0, 100, 'Receiver share'),
       coordinatorPercent: wholeNumber(input.coordinatorPercent ?? current.coordinatorPercent, 0, 100, 'Coordinator share'),
       receiverWithoutCoordinatorPercent: wholeNumber(input.receiverWithoutCoordinatorPercent ?? current.receiverWithoutCoordinatorPercent, 0, 100, 'Call receiver share without agent'),
-      maxCallsPerReceiverPerDay: wholeNumber(input.maxCallsPerReceiverPerDay ?? current.maxCallsPerReceiverPerDay, 1, 1000, 'Calls per person per day'),
       packs: Array.isArray(input.packs)
         ? input.packs.map((coins) => wholeNumber(coins, 10, 100000, 'Pack coins'))
         : current.packs,
@@ -350,13 +346,6 @@ export class DirectCallsService {
     if (callsBlocked(relation)) throw new ForbiddenException('You cannot call this user.');
     if (!receiver.allowDirectCalls) {
       throw new ForbiddenException('This user has turned off incoming calls.');
-    }
-
-    const callsToday = await this.callRepo.count({
-      where: { callerId, receiverId, mode: 'direct', createdAt: MoreThanOrEqual(dayStart()) },
-    });
-    if (callsToday >= settings.maxCallsPerReceiverPerDay) {
-      throw new ForbiddenException('You have reached today\'s call limit for this user. Try again tomorrow.');
     }
 
     const ratePerMinute = this.rateFor(settings, callType);
