@@ -1,4 +1,5 @@
 import { messagesBlocked } from '../matches/block-scope';
+import { messagePreview } from './message-preview';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In, LessThan } from 'typeorm';
@@ -63,18 +64,19 @@ export class MessagesService {
       ]);
       if (!receiver?.notifyMessages) return;
 
-      const cleanContent = String(message.content || '').replace(/\s+/g, ' ').trim();
-      const preview = cleanContent.length > 120 ? `${cleanContent.slice(0, 117)}â€¦` : cleanContent;
+      const preview = messagePreview(message.content);
+      if (!preview) return;
       await this.pushNotifications.sendToUser(message.receiverId, {
-        title: sender?.name ? `New message from ${sender.name}` : 'New message',
-        body: preview || 'You received a new message.',
+        title: sender?.name || 'New message',
+        body: preview,
         data: {
           type: 'message',
           messageId: message.id,
           conversationId: message.conversationId,
           senderId: message.senderId,
+          senderName: sender?.name || null,
         },
-      });
+      }, { channelId: 'messages', tag: `chat-${message.conversationId}`, ttlSeconds: 7 * 24 * 3600 });
     })().catch((error) => {
       this.logger.warn(`Could not queue message push: ${error instanceof Error ? error.message : 'Unknown error'}`);
     });

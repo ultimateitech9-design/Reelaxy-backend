@@ -17,6 +17,7 @@ import { MatchesService } from '../matches/matches.service';
 import { VideoCall } from './video-call.entity';
 import { WebPushService } from '../push-notifications/web-push.service';
 import { PushNotificationsService } from '../push-notifications/push-notifications.service';
+import { messagePreview } from './message-preview';
 import { DirectCallsService, UPGRADE_REQUIRED } from '../direct-calls/direct-calls.service';
 import { IpBlockService } from '../security/ip-block.service';
 import { ipFromHeaders } from '../common/client-ip';
@@ -157,50 +158,26 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     }
   }
 
-  /** Short notification text for a chat message (media and system messages get a label). */
-  private messagePreview(content: string): string | null {
-    const text = String(content || '');
-    if (text.startsWith('__call_log__:') || text.startsWith('[CONTROL:') || text.startsWith('__chat_theme__:')) return null;
-    if (text.startsWith('__voice_message__:')) return '🎤 Voice message';
-    if (text.startsWith('__photo_message__:')) return '📷 Photo';
-    if (text.startsWith('__video_message__:')) return '🎥 Video';
-    if (text.startsWith('__gift_message__:')) return '🎁 Sent you a gift';
-    if (text.startsWith('__gif_message__:')) return 'GIF';
-    const clean = text.replace(/\s+/g, ' ').trim();
-    if (!clean) return null;
-    return clean.length > 120 ? `${clean.slice(0, 117)}…` : clean;
-  }
-
-  /** Push a new chat message to the receiver's phones/browsers when they aren't in the app. */
+  /**
+   * Browser push for a new chat message when the receiver isn't in the app.
+   * The mobile app (FCM) push is sent by MessagesService.queueMessagePush.
+   */
   private async pushMessage(message: { id: string; conversationId: string; senderId: string; receiverId: string; content: string }) {
     try {
       if (this.isUserOnline(message.receiverId)) return;
-      const preview = this.messagePreview(message.content);
+      const preview = messagePreview(message.content);
       if (!preview) return;
       const sender = await this.videoCallsService.participant(message.senderId);
       const name = sender?.name || 'New message';
       const photo = sender?.photo && /^https:\/\//.test(sender.photo) ? sender.photo : null;
-      await Promise.all([
-        this.appPush.sendToUser(message.receiverId, {
-          title: name,
-          body: preview,
-          data: {
-            type: 'message',
-            conversationId: message.conversationId,
-            messageId: message.id,
-            senderId: message.senderId,
-            senderName: name,
-            senderPhoto: photo,
-          },
-        }, { channelId: 'messages', tag: `chat-${message.conversationId}`, ttlSeconds: 7 * 24 * 3600 }),
-        this.webPush.sendToUser(message.receiverId, {
-          type: 'message', title: name, body: preview, url: '/user/messages', tag: `chat-${message.conversationId}`, icon: photo,
-        }, 24 * 3600),
-      ]);
+      await this.webPush.sendToUser(message.receiverId, {
+        type: 'message', title: name, body: preview, url: '/user/messages', tag: `chat-${message.conversationId}`, icon: photo,
+      }, 24 * 3600);
     } catch {
       // Best effort.
     }
   }
+
 
   private clearCallTimers(callId: string) {
     this.clearRingTimer(callId);

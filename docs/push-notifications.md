@@ -116,10 +116,11 @@ Android channel: `missed_calls`. Data:
 
 ### Chat message — normal notification
 
-Sent only when the receiver is not connected to the socket. Title is the sender's
-name, body is the text (or "📷 Photo", "🎤 Voice message", etc.). Android
-channel: `messages`, one notification per chat (tag `chat-<conversationId>`). Data:
-`{ "type": "message", "conversationId", "messageId", "senderId", "senderName", "senderPhoto" }`.
+Exactly one FCM push per message. Title is the sender's name, body is the
+text (or "📷 Photo", "🎤 Voice message", etc.; call logs and chat-theme changes
+are not pushed). Skipped when the receiver turned off message notifications.
+Android channel: `messages`, one notification per chat (tag `chat-<conversationId>`). Data:
+`{ "type": "message", "conversationId", "messageId", "senderId", "senderName" }`.
 On tap, open that conversation.
 
 Create the Android channels `calls` (high importance, ringtone), `missed_calls`
