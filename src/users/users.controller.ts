@@ -106,6 +106,13 @@ export class UsersController {
 
   @UseGuards(AuthGuard('jwt'), RolesGuard)
   @Roles('admin', 'super_admin')
+  @Get('admin/users/:id/coin-transactions')
+  getUserCoinTransactions(@Param('id') id: string) {
+    return this.usersService.getUserCoinTransactions(id);
+  }
+
+  @UseGuards(AuthGuard('jwt'), RolesGuard)
+  @Roles('admin', 'super_admin')
   @Post('admin/coins/credit')
   creditGiftCoins(
     @Request() req: any,

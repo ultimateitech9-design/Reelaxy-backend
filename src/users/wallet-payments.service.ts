@@ -1,10 +1,10 @@
-import { BadGatewayException, BadRequestException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
 import { PayoutsService } from '../payouts/payouts.service';
 import { Coordinator } from '../coordinators/coordinator.entity';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHmac, timingSafeEqual } from 'crypto';
 import { request as httpsRequest } from 'https';
-import { DataSource, EntityManager, MoreThanOrEqual, Repository } from 'typeorm';
+import { DataSource, EntityManager, LessThan, MoreThanOrEqual, Repository } from 'typeorm';
 import { Coupon } from '../payments/coupon.entity';
 import { CoinTransaction } from './coin-transaction.entity';
 import { User } from './user.entity';
@@ -14,14 +14,57 @@ import { DEFAULT_DIRECT_CALL_SETTINGS } from '../direct-calls/direct-calls.servi
 /** Smallest "custom amount" recharge; the fixed coin packs can be cheaper. */
 export const MIN_CUSTOM_RECHARGE_COINS = 1000;
 
+/** A checkout left open this long without payment is marked cancelled. */
+const ABANDONED_RECHARGE_MINUTES = 30;
+
 @Injectable()
-export class WalletPaymentsService {
+export class WalletPaymentsService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(WalletPaymentsService.name);
+  private cleanupTimer: ReturnType<typeof setInterval> | null = null;
   constructor(
     @InjectRepository(User) private readonly users: Repository<User>,
     @InjectRepository(CoinTransaction) private readonly transactions: Repository<CoinTransaction>,
     private readonly dataSource: DataSource,
     private readonly payouts: PayoutsService,
   ) {}
+
+  onModuleInit() {
+    void this.cancelAbandonedRecharges();
+    this.cleanupTimer = setInterval(() => void this.cancelAbandonedRecharges(), 10 * 60_000);
+    this.cleanupTimer.unref?.();
+  }
+
+  onModuleDestroy() {
+    if (this.cleanupTimer) clearInterval(this.cleanupTimer);
+  }
+
+  /** Recharges the user started but never paid (closed checkout, went back, closed the tab). */
+  private async cancelAbandonedRecharges() {
+    try {
+      const cutoff = new Date(Date.now() - ABANDONED_RECHARGE_MINUTES * 60_000);
+      const result = await this.transactions.update({ type: 'recharge', status: 'pending', createdAt: LessThan(cutoff) }, { status: 'cancelled' });
+      if (result.affected) this.logger.log(`Marked ${result.affected} unpaid recharge(s) as cancelled.`);
+    } catch (error) {
+      this.logger.warn(`Could not clean up unpaid recharges: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    }
+  }
+
+  /**
+   * The user closed the Razorpay window without paying. Asks Razorpay first, so a
+   * payment that did go through is never marked cancelled.
+   */
+  async cancelRecharge(userId: string, orderId: string) {
+    if (!orderId) throw new BadRequestException('orderId is required.');
+    const transaction = await this.transactions.findOne({ where: { gatewayOrderId: orderId, userId, type: 'recharge' } });
+    if (!transaction) throw new NotFoundException('Recharge payment was not found.');
+    if (transaction.status !== 'pending') return { cancelled: false, status: transaction.status };
+    const payments = await this.gateway(`/orders/${encodeURIComponent(orderId)}/payments`, this.credentials()).catch(() => null);
+    if (!payments) return { cancelled: false, status: transaction.status };
+    const paid = (payments.items || []).some((payment: any) => payment?.status === 'captured' || payment?.status === 'authorized');
+    if (paid) return { cancelled: false, status: transaction.status };
+    const result = await this.transactions.update({ id: transaction.id, status: 'pending' }, { status: 'cancelled' });
+    return { cancelled: Boolean(result.affected), status: result.affected ? 'cancelled' : transaction.status };
+  }
 
   private coinPricePaise() { return Math.max(1, Number(process.env.COIN_PRICE_PAISE || 100)); }
   private withdrawalValuePaise() { return Math.max(1, Number(process.env.COIN_WITHDRAWAL_VALUE_PAISE || 100)); }
@@ -124,7 +167,8 @@ export class WalletPaymentsService {
       const transaction = await manager.getRepository(CoinTransaction).findOne({ where: { id: transactionId }, lock: { mode: 'pessimistic_write' } });
       if (!transaction) throw new NotFoundException('Recharge transaction was not found.');
       if (transaction.status === 'completed') return { success: true, coinBalance: (await manager.getRepository(User).findOne({ where: { id: transaction.userId! } }))?.coinBalance || 0 };
-      if (transaction.status !== 'pending') throw new BadRequestException('This recharge can no longer be completed.');
+      // A checkout marked cancelled can still be paid late (slow UPI); the signature was verified, so credit it.
+      if (transaction.status !== 'pending' && !(transaction.type === 'recharge' && transaction.status === 'cancelled')) throw new BadRequestException('This recharge can no longer be completed.');
       const user = await manager.getRepository(User).findOne({ where: { id: transaction.userId! }, lock: { mode: 'pessimistic_write' } }); if (!user) throw new NotFoundException('User not found.');
       user.coinBalance += transaction.userCoins; transaction.gatewayPaymentId = paymentId; transaction.status = 'completed'; await manager.getRepository(User).save(user); await manager.getRepository(CoinTransaction).save(transaction);
       if (transaction.couponCode) {

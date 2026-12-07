@@ -515,6 +515,72 @@ export class UsersService {
     }));
   }
 
+  /**
+   * Super-admin view of one member's coin history: every row they paid, received
+   * or requested (unpaid and cancelled checkouts included), signed from their side.
+   */
+  async getUserCoinTransactions(userId: string) {
+    const member = await this.userRepo.findOne({ where: { id: userId }, select: ['id', 'name', 'email', 'coinBalance', 'earnedCoinBalance'] });
+    if (!member) throw new NotFoundException('User not found.');
+    const rows = await this.coinTransactionRepo.createQueryBuilder('tx')
+      .where('(tx.userId = :userId OR tx.senderId = :userId OR tx.receiverId = :userId)', { userId })
+      .orderBy('tx.createdAt', 'DESC')
+      .take(500)
+      .getMany();
+    const otherIds = [...new Set(rows.map((row) => (row.senderId === userId ? row.receiverId : row.senderId)).filter((id): id is string => Boolean(id) && id !== userId))];
+    const others = otherIds.length ? await this.userRepo.find({ select: ['id', 'name', 'email'], where: { id: In(otherIds) } }) : [];
+    const otherById = new Map(others.map((other) => [other.id, { id: other.id, name: other.name, email: other.email }]));
+    const summary = { rechargedPaise: 0, rechargedCoins: 0, spentCoins: 0, earnedCoins: 0, withdrawnCoins: 0, giftedByAdminCoins: 0 };
+    const transactions = rows.map((tx) => {
+      const sent = tx.senderId === userId;
+      const settled = tx.status === 'completed';
+      let coins: number;
+      let wallet: 'coins' | 'earnings';
+      switch (tx.type) {
+        case 'recharge':
+          coins = tx.grossCoins; wallet = 'coins';
+          if (settled) { summary.rechargedCoins += tx.grossCoins; summary.rechargedPaise += tx.amountPaise || 0; }
+          break;
+        case 'admin_credit':
+          coins = tx.userCoins || tx.grossCoins; wallet = 'coins';
+          if (settled) summary.giftedByAdminCoins += coins;
+          break;
+        case 'withdrawal':
+          coins = -tx.grossCoins; wallet = 'earnings';
+          if (tx.status === 'completed' || tx.status === 'pending') summary.withdrawnCoins += tx.grossCoins;
+          break;
+        case 'gift':
+        case 'call':
+          coins = sent ? -tx.grossCoins : tx.userCoins; wallet = sent ? 'coins' : 'earnings';
+          if (settled) { if (sent) summary.spentCoins += tx.grossCoins; else summary.earnedCoins += tx.userCoins; }
+          break;
+        default:
+          coins = -tx.grossCoins; wallet = 'coins';
+          if (settled) summary.spentCoins += tx.grossCoins;
+      }
+      const otherId = sent ? tx.receiverId : tx.senderId;
+      return {
+        id: tx.id,
+        type: tx.type,
+        status: tx.status,
+        label: tx.label,
+        coins,
+        wallet,
+        amountPaise: tx.amountPaise ?? null,
+        couponCode: tx.couponCode ?? null,
+        gatewayPaymentId: tx.gatewayPaymentId ?? null,
+        counterpart: otherId && otherId !== userId ? otherById.get(otherId) || null : null,
+        createdAt: tx.createdAt,
+      };
+    });
+    return {
+      user: { id: member.id, name: member.name, email: member.email },
+      balances: { coins: member.coinBalance || 0, earnings: member.earnedCoinBalance || 0 },
+      summary,
+      transactions,
+    };
+  }
+
   async creditGiftCoins(userId: string, amount: number, note: string, adminId: string) {
     const targetId = userId.trim();
     const coins = Number(amount);
