@@ -487,7 +487,7 @@ export class PlatformApiController {
       this.userRepo.count({ where: { role: 'user' } }),
       this.userRepo.count({ where: { role: 'user', isOnline: true } }),
       this.contactRepo.count({ where: { status: 'open' } }),
-      this.userRepo.find({ where: { role: 'user' }, select: ['createdAt'] }),
+      this.userRepo.find({ where: { role: 'user' }, select: ['createdAt', 'isGuest'] }),
       callRepo.find({ select: ['createdAt', 'status'] }),
       this.contactRepo.find({ select: ['createdAt', 'status'] }),
       this.walletRecharges(),
@@ -501,6 +501,7 @@ export class PlatformApiController {
     const revenueIn = (start: number, end: number) => recharges.filter((row) => inPeriod(row.createdAt, start, end)).reduce((sum, row) => sum + row.amount, 0);
     const totalRevenue = recharges.reduce((sum, row) => sum + row.amount, 0);
     const payingUsers = new Set(recharges.map((row) => row.userId)).size;
+    const guests = users.filter((user) => user.isGuest);
 
     const monthly: Record<string, { m: string; users: number; calls: number }> = {};
     const ensureMonth = (date: Date) => {
@@ -519,6 +520,8 @@ export class PlatformApiController {
       stats: [
         ...coordinatorStats,
         { label: 'Total Users', value: String(totalUsers), delta: this.periodDelta(countPeriod(users, currentStart, now), countPeriod(users, previousStart, currentStart)) },
+        { label: 'Guest IDs', value: String(guests.length), delta: this.periodDelta(countPeriod(guests, currentStart, now), countPeriod(guests, previousStart, currentStart)) },
+        { label: 'Permanent Users', value: String(totalUsers - guests.length), delta: 'Live DB' },
         { label: 'Online Now', value: String(onlineUsers), delta: 'Live' },
         { label: 'Calls', value: String(calls.length), delta: this.periodDelta(countPeriod(calls, currentStart, now), countPeriod(calls, previousStart, currentStart)) },
         { label: 'Wallet Revenue', value: `\u20B9${totalRevenue.toLocaleString('en-IN')}`, delta: this.periodDelta(revenueIn(currentStart, now), revenueIn(previousStart, currentStart)) },
@@ -578,7 +581,7 @@ export class PlatformApiController {
         'user.id', 'user.name', 'user.email', 'user.phone', 'user.role', 'user.plan',
         'user.gender',
         'user.city', 'user.lastSeen', 'user.updatedAt', 'user.createdAt',
-        'user.isVerified', 'user.status', 'user.createdByCoordinatorId',
+        'user.isVerified', 'user.status', 'user.createdByCoordinatorId', 'user.isGuest',
       ])
       .orderBy('user.createdAt', 'DESC');
 
@@ -626,6 +629,7 @@ export class PlatformApiController {
         joined: user.createdAt,
         lastActive: user.lastSeen || user.updatedAt,
         isVerified: user.isVerified,
+        isGuest: Boolean(user.isGuest),
         status: this.statusLabel(user.status),
         ...origins.get(user.id),
       })),
