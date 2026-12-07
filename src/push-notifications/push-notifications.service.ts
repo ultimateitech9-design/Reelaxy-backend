@@ -14,6 +14,20 @@ export interface PushMessage {
   data?: Record<string, string | number | boolean | null | undefined>;
 }
 
+export interface PushOptions {
+  /**
+   * Data-only message (no system notification). The app's own handler decides
+   * what to show, e.g. a full-screen ringing call screen.
+   */
+  dataOnly?: boolean;
+  /** How long FCM keeps trying to deliver. A ringing call is useless after it stops. */
+  ttlSeconds?: number;
+  /** Android notification channel created by the app (e.g. "calls", "messages"). */
+  channelId?: string;
+  /** Same tag replaces the earlier notification on the device. */
+  tag?: string;
+}
+
 export interface PushDeliveryResult {
   configured: boolean;
   attempted: number;
@@ -131,7 +145,7 @@ export class PushNotificationsService implements OnModuleInit {
     return { unregistered: result.affected || 0 };
   }
 
-  async sendToUser(userId: string, message: PushMessage): Promise<PushDeliveryResult> {
+  async sendToUser(userId: string, message: PushMessage, options: PushOptions = {}): Promise<PushDeliveryResult> {
     const user = await this.userRepo.findOne({
       where: { id: userId },
       select: ['id', 'notifyPush'],
@@ -139,10 +153,10 @@ export class PushNotificationsService implements OnModuleInit {
     if (!user?.notifyPush) return this.emptyDeliveryResult();
 
     const devices = await this.deviceRepo.find({ where: { userId, isActive: true } });
-    return this.sendToDevices(devices, message);
+    return this.sendToDevices(devices, message, options);
   }
 
-  async sendToUsers(userIds: string[], message: PushMessage): Promise<PushDeliveryResult> {
+  async sendToUsers(userIds: string[], message: PushMessage, options: PushOptions = {}): Promise<PushDeliveryResult> {
     if (userIds.length === 0) return this.emptyDeliveryResult();
     const devices = await this.deviceRepo
       .createQueryBuilder('device')
@@ -150,10 +164,10 @@ export class PushNotificationsService implements OnModuleInit {
       .where('device.userId IN (:...userIds)', { userIds: [...new Set(userIds)] })
       .andWhere('device.isActive = :isActive', { isActive: true })
       .getMany();
-    return this.sendToDevices(devices, message);
+    return this.sendToDevices(devices, message, options);
   }
 
-  private async sendToDevices(devices: UserDevice[], message: PushMessage): Promise<PushDeliveryResult> {
+  private async sendToDevices(devices: UserDevice[], message: PushMessage, options: PushOptions = {}): Promise<PushDeliveryResult> {
     if (!this.firebaseApp || devices.length === 0) {
       return { ...this.emptyDeliveryResult(), configured: Boolean(this.firebaseApp) };
     }
@@ -173,13 +187,33 @@ export class PushNotificationsService implements OnModuleInit {
 
     for (let offset = 0; offset < devices.length; offset += 500) {
       const batch = devices.slice(offset, offset + 500);
-      const payload: MulticastMessage = {
-        tokens: batch.map((device) => device.token),
-        notification: { title: message.title, body: message.body },
-        data,
-        android: { priority: 'high' },
-        apns: { payload: { aps: { sound: 'default' } } },
-      };
+      const ttl = options.ttlSeconds !== undefined ? options.ttlSeconds * 1000 : undefined;
+      const payload: MulticastMessage = options.dataOnly
+        ? {
+            tokens: batch.map((device) => device.token),
+            // Title/body travel inside data so the app can build its own UI.
+            data: { ...data, title: message.title, body: message.body },
+            android: { priority: 'high', ...(ttl !== undefined ? { ttl } : {}) },
+            apns: {
+              headers: { 'apns-push-type': 'background', 'apns-priority': '5' },
+              payload: { aps: { contentAvailable: true } },
+            },
+          }
+        : {
+            tokens: batch.map((device) => device.token),
+            notification: { title: message.title, body: message.body },
+            data,
+            android: {
+              priority: 'high',
+              ...(ttl !== undefined ? { ttl } : {}),
+              notification: {
+                sound: 'default',
+                ...(options.channelId ? { channelId: options.channelId } : {}),
+                ...(options.tag ? { tag: options.tag } : {}),
+              },
+            },
+            apns: { payload: { aps: { sound: 'default' } } },
+          };
       const response = await getMessaging(this.firebaseApp).sendEachForMulticast(payload);
       result.delivered += response.successCount;
       result.failed += response.failureCount;

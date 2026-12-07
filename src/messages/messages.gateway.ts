@@ -16,6 +16,7 @@ import { UsersService } from '../users/users.service';
 import { MatchesService } from '../matches/matches.service';
 import { VideoCall } from './video-call.entity';
 import { WebPushService } from '../push-notifications/web-push.service';
+import { PushNotificationsService } from '../push-notifications/push-notifications.service';
 import { DirectCallsService, UPGRADE_REQUIRED } from '../direct-calls/direct-calls.service';
 import { IpBlockService } from '../security/ip-block.service';
 import { ipFromHeaders } from '../common/client-ip';
@@ -77,6 +78,7 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     private readonly jwtService: JwtService,
     private readonly directCalls: DirectCallsService,
     private readonly webPush: WebPushService,
+    private readonly appPush: PushNotificationsService,
     private readonly ipBlocks: IpBlockService,
   ) {}
 
@@ -96,6 +98,107 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
         kind === 'call' ? RING_SECONDS : 24 * 3600);
     } catch {
       // Alerts are best effort; the call itself must never fail because of them.
+    }
+    try {
+      await this.pushCallToApp(call, kind);
+    } catch {
+      // Same: app push must never break the call.
+    }
+  }
+
+  /**
+   * Mobile app (FCM). A ringing call is a data-only, high-priority message so the
+   * app can show its own full-screen ringing UI, like WhatsApp. "call_ended"
+   * tells every device to stop ringing; a missed call also gets a normal alert.
+   */
+  private async pushCallToApp(call: VideoCall, kind: 'call' | 'missed_call') {
+    if (!this.appPush.isConfigured()) return;
+    const caller = await this.videoCallsService.participant(call.callerId);
+    const name = caller?.name || 'Someone';
+    const photo = caller?.photo && /^https:\/\//.test(caller.photo) ? caller.photo : null;
+    const video = call.callType === 'video';
+    if (kind === 'call') {
+      await this.appPush.sendToUser(call.receiverId, {
+        title: `${name} is calling`,
+        body: `Incoming ${video ? 'video' : 'audio'} call on Reelaxy`,
+        data: {
+          type: 'incoming_call',
+          callId: call.id,
+          callerId: call.callerId,
+          callerName: name,
+          callerPhoto: photo,
+          callType: call.callType,
+          mode: call.mode,
+          ringSeconds: RING_SECONDS,
+          expiresAt: new Date(Date.now() + RING_SECONDS * 1000).toISOString(),
+        },
+      }, { dataOnly: true, ttlSeconds: RING_SECONDS });
+      return;
+    }
+    await this.pushCallStopped(call, 'missed');
+    await this.appPush.sendToUser(call.receiverId, {
+      title: `Missed ${video ? 'video' : 'audio'} call`,
+      body: `${name} tried to call you`,
+      data: { type: 'missed_call', callId: call.id, callerId: call.callerId, callerName: name, callType: call.callType },
+    }, { channelId: 'missed_calls', tag: `call-${call.id}`, ttlSeconds: 24 * 3600 });
+  }
+
+  /** Stop the ringing screen on the receiver's phones (answered, rejected or missed). */
+  private async pushCallStopped(call: VideoCall, reason: 'answered' | 'rejected' | 'missed' | 'ended') {
+    try {
+      if (!this.appPush.isConfigured()) return;
+      await this.appPush.sendToUser(call.receiverId, {
+        title: 'Call ended',
+        body: '',
+        data: { type: 'call_ended', callId: call.id, reason },
+      }, { dataOnly: true, ttlSeconds: RING_SECONDS });
+    } catch {
+      // Best effort.
+    }
+  }
+
+  /** Short notification text for a chat message (media and system messages get a label). */
+  private messagePreview(content: string): string | null {
+    const text = String(content || '');
+    if (text.startsWith('__call_log__:') || text.startsWith('[CONTROL:') || text.startsWith('__chat_theme__:')) return null;
+    if (text.startsWith('__voice_message__:')) return '🎤 Voice message';
+    if (text.startsWith('__photo_message__:')) return '📷 Photo';
+    if (text.startsWith('__video_message__:')) return '🎥 Video';
+    if (text.startsWith('__gift_message__:')) return '🎁 Sent you a gift';
+    if (text.startsWith('__gif_message__:')) return 'GIF';
+    const clean = text.replace(/\s+/g, ' ').trim();
+    if (!clean) return null;
+    return clean.length > 120 ? `${clean.slice(0, 117)}…` : clean;
+  }
+
+  /** Push a new chat message to the receiver's phones/browsers when they aren't in the app. */
+  private async pushMessage(message: { id: string; conversationId: string; senderId: string; receiverId: string; content: string }) {
+    try {
+      if (this.isUserOnline(message.receiverId)) return;
+      const preview = this.messagePreview(message.content);
+      if (!preview) return;
+      const sender = await this.videoCallsService.participant(message.senderId);
+      const name = sender?.name || 'New message';
+      const photo = sender?.photo && /^https:\/\//.test(sender.photo) ? sender.photo : null;
+      await Promise.all([
+        this.appPush.sendToUser(message.receiverId, {
+          title: name,
+          body: preview,
+          data: {
+            type: 'message',
+            conversationId: message.conversationId,
+            messageId: message.id,
+            senderId: message.senderId,
+            senderName: name,
+            senderPhoto: photo,
+          },
+        }, { channelId: 'messages', tag: `chat-${message.conversationId}`, ttlSeconds: 7 * 24 * 3600 }),
+        this.webPush.sendToUser(message.receiverId, {
+          type: 'message', title: name, body: preview, url: '/user/messages', tag: `chat-${message.conversationId}`, icon: photo,
+        }, 24 * 3600),
+      ]);
+    } catch {
+      // Best effort.
     }
   }
 
@@ -117,6 +220,7 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
       if (!call || (call.status !== 'active' && call.status !== 'ringing')) return;
       const endedCall = await this.videoCallsService.finish(call.id, call.callerId, call.status === 'ringing' ? (reason === 'calls_disabled' ? 'rejected' : 'missed') : 'ended');
       if (call.status === 'ringing' && reason !== 'calls_disabled') void this.pushCall(endedCall, 'missed_call');
+      else if (call.status === 'ringing') void this.pushCallStopped(endedCall, 'rejected');
       if (endedCall.mode === 'direct') {
         await this.directCalls.setEndReason(endedCall.id, reason);
         endedCall.endReason = reason;
@@ -381,6 +485,7 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     };
     this.emitToUser(savedMessage.receiverId, 'receiveMessage', await this.messagesService.forViewer(savedMessage, savedMessage.receiverId));
     this.emitToUser(savedMessage.senderId, 'receiveMessage', messageForSender);
+    void this.pushMessage(savedMessage);
     return messageForSender;
   }
 
@@ -675,6 +780,7 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     try {
       const call = await this.videoCallsService.accept(data.callId, receiverId);
       this.clearRingTimer(call.id);
+      void this.pushCallStopped(call, 'answered');
       if (call.mode === 'direct') {
         const billing = await this.startDirectCallBilling(call);
         const payload = { call, receiverId, maxDurationMinutes: null, mode: 'direct' as const, billing };
@@ -756,6 +862,8 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
       const call = await this.videoCallsService.finish(data.callId, userId, data.status || 'ended');
       // Caller hung up before an answer: turn the ringing alert into "missed".
       if (before?.status === 'ringing' && userId === before.callerId) void this.pushCall(call, 'missed_call');
+      // Receiver declined on one device: stop the ringing on their other phones.
+      else if (before?.status === 'ringing' && userId === before.receiverId) void this.pushCallStopped(call, 'rejected');
       if (call.mode !== 'direct') {
         const callMessage = await this.messagesService.upsertCallLog(call);
         this.emitToUser(call.callerId, 'messageUpdated', callMessage);

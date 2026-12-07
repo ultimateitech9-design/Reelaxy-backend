@@ -66,3 +66,61 @@ FIREBASE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY----
 
 Do not commit the service-account JSON or private key. Device registration
 continues to work when credentials are absent, but FCM delivery stays disabled.
+
+## What the backend sends (FCM)
+
+The app must handle these in both the foreground handler and the background
+handler (app closed or in the background).
+
+### Incoming call — data-only, high priority, TTL 45 s
+
+No `notification` block, so Android does not show anything by itself. The app
+must show its own full-screen ringing UI (CallStyle notification with a
+full-screen intent, or a CallKit-style plugin).
+
+```json
+{
+  "type": "incoming_call",
+  "callId": "…",
+  "callerId": "…",
+  "callerName": "Riya",
+  "callerPhoto": "https://… or empty",
+  "callType": "video | audio",
+  "mode": "direct | match",
+  "ringSeconds": "45",
+  "expiresAt": "2026-12-08T10:00:45.000Z",
+  "title": "Riya is calling",
+  "body": "Incoming video call on Reelaxy"
+}
+```
+
+Answer: open the app, connect the socket with the user's token. The server
+re-sends `incomingVideoCall` for this `callId` on connect (the app can also
+call `GET /video-calls/incoming`); then emit `acceptVideoCall` as usual. Decline: connect and emit `endVideoCall` with
+`status: "rejected"`. Ignore the push if `expiresAt` has passed.
+
+### Stop ringing — data-only
+
+```json
+{ "type": "call_ended", "callId": "…", "reason": "answered | rejected | missed | ended" }
+```
+
+Dismiss the ringing UI for that `callId`. Sent when the call is answered or
+declined on another device, the caller hangs up, or nobody answers.
+
+### Missed call — normal notification
+
+`notification` title "Missed video call", body "Riya tried to call you".
+Android channel: `missed_calls`. Data:
+`{ "type": "missed_call", "callId", "callerId", "callerName", "callType" }`.
+
+### Chat message — normal notification
+
+Sent only when the receiver is not connected to the socket. Title is the sender's
+name, body is the text (or "📷 Photo", "🎤 Voice message", etc.). Android
+channel: `messages`, one notification per chat (tag `chat-<conversationId>`). Data:
+`{ "type": "message", "conversationId", "messageId", "senderId", "senderName", "senderPhoto" }`.
+On tap, open that conversation.
+
+Create the Android channels `calls` (high importance, ringtone), `missed_calls`
+and `messages` at app start.
