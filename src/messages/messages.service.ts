@@ -75,8 +75,10 @@ export class MessagesService {
           conversationId: message.conversationId,
           senderId: message.senderId,
           senderName: sender?.name || null,
+          preview,
         },
-      }, { channelId: 'messages', tag: `chat-${message.conversationId}`, ttlSeconds: 7 * 24 * 3600 });
+        // Data-only: the app builds the notification itself (per-chat stack + Reply).
+      }, { dataOnly: true, ttlSeconds: 7 * 24 * 3600 });
     })().catch((error) => {
       this.logger.warn(`Could not queue message push: ${error instanceof Error ? error.message : 'Unknown error'}`);
     });

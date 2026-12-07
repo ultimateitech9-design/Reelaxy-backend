@@ -114,14 +114,37 @@ declined on another device, the caller hangs up, or nobody answers.
 Android channel: `missed_calls`. Data:
 `{ "type": "missed_call", "callId", "callerId", "callerName", "callType" }`.
 
-### Chat message — normal notification
+### Chat message — data-only, high priority, TTL 7 days
 
-Exactly one FCM push per message. Title is the sender's name, body is the
-text (or "📷 Photo", "🎤 Voice message", etc.; call logs and chat-theme changes
-are not pushed). Skipped when the receiver turned off message notifications.
-Android channel: `messages`, one notification per chat (tag `chat-<conversationId>`). Data:
-`{ "type": "message", "conversationId", "messageId", "senderId", "senderName" }`.
-On tap, open that conversation.
+Exactly one FCM push per message, with no `notification` block: the app builds
+the notification itself (per-chat stack of recent messages, Reply action).
+Call logs and chat-theme changes are not pushed. Skipped when the receiver
+turned off message notifications.
+
+```json
+{
+  "type": "message",
+  "conversationId": "…",
+  "messageId": "…",
+  "senderId": "…",
+  "senderName": "Gopal",
+  "preview": "sa",
+  "title": "Gopal",
+  "body": "sa"
+}
+```
+
+`preview` is the text, or a label for media ("📷 Photo", "🎤 Voice message",
+"🎥 Video", "🎁 Sent you a gift", "GIF"). On tap, open that conversation.
+
+Reply action (no socket needed):
+
+```http
+POST /messages/<conversationId>
+Authorization: Bearer <access_token>
+
+{ "receiverId": "<senderId from the push>", "content": "reply text" }
+```
 
 Create the Android channels `calls` (high importance, ringtone), `missed_calls`
 and `messages` at app start.
